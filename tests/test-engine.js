@@ -500,7 +500,7 @@ const SCENARIO_SUPPORTABLE_ALREADY_SUCCEEDS = {
 const SCENARIO_SUPPORTABLE_FIXABLE = {
   inflationRate: 2,
   withdrawalRate: 4,
-  annualExpenses: 3000,
+  annualExpenses: 4000, // at least the 4% draw: a smaller figure only failed while surplus income was lost (intent 067)
   healthcareCosts: 0,
   mortgagePayment: 0,
   mortgageYears: 0,
@@ -526,7 +526,7 @@ const SCENARIO_SUPPORTABLE_FIXABLE = {
 const SCENARIO_SUPPORTABLE_FIXABLE_COUPLE = {
   inflationRate: 2,
   withdrawalRate: 4,
-  annualExpenses: 3000,
+  annualExpenses: 4000, // at least the 4% draw: a smaller figure only failed while surplus income was lost (intent 067)
   healthcareCosts: 0,
   mortgagePayment: 0,
   mortgageYears: 0,
@@ -1172,7 +1172,8 @@ check('The tax-free lump sum is capped at the Lump Sum Allowance, with the exces
   assert.strictEqual(over[0].p1LumpSum, 268275);
   assert.strictEqual(over[0].p1LumpSumExcess, 231725);
   assert.strictEqual(over[0].p1Pension, 1731725);
-  assert.strictEqual(over[0].p1SsIsa, 268275);
+  // Plus that year's surplus income, reinvested up to the £20,000 ISA allowance (intent 067).
+  assert.strictEqual(over[0].p1SsIsa, 268275 + Math.min(20000, over[0].surplusReinvested || 0));
   assert.strictEqual(over[0].pensionWithdrawal, 69269);
   assert.strictEqual(over[0].p1Tax, 15140);
   // The lump sum is a one-off: zero in every later row.
@@ -1913,6 +1914,55 @@ check('065: rows only gain the new fields when they are used', () => {
   rows.filter(r => r.year <= end).forEach(r => {
     assert.ok(!('unfundedSpending' in r), `year ${r.year}`);
   });
+});
+
+// intent 067: surplus income is reinvested; inheritance respects the ISA allowance.
+const solo067 = (o, hh = {}) => ({ inflationRate: 0, withdrawalRate: 4, annualExpenses: 10000, healthcareCosts: 0,
+  mortgagePayment: 0, mortgageYears: 0, ...hh,
+  person1: person({ currentAge: 66, retirementAge: 66, lifeExpectancy: 90, statePensionAmount: 0, pensionPot: 1000000,
+    pensionContribution: 0, employerContribution: 0, pensionGrowth: 0, cashIsaBalance: 0, ssIsaBalance: 0, lisaBalance: 0,
+    ssIsaGrowth: 0, otherSavings: [], takeLumpSum: false, inheritanceAmount: 0, ...o }), person2: null });
+check('067: surplus after tax and spending goes into the S&S ISA up to £20,000, the rest into General investments', () => {
+  const r = projectJoint(solo067({}))[0];
+  // Draw £40,000, tax (40,000 - 12,570) x 20% = £5,486, spending £10,000.
+  assert.strictEqual(r.pensionWithdrawal, 40000);
+  assert.strictEqual(r.incomeTax, 5486);
+  assert.strictEqual(r.surplusReinvested, 24514);
+  assert.strictEqual(r.p1SsIsa, 20000);
+  assert.strictEqual(r.p1OtherSavings, 4514);
+  // Nothing is lost: next year's balances carry it forward (0% growth).
+  const r1 = projectJoint(solo067({}))[1];
+  assert.strictEqual(r1.p1SsIsa + r1.p1OtherSavings, 2 * 24514);
+});
+check('067: no surplus when spending uses all the income, and the row field is absent', () => {
+  const rows = projectJoint(solo067({}, { annualExpenses: 40000 }));
+  assert.ok(!('surplusReinvested' in rows[0]));
+  assert.strictEqual(rows[0].p1OtherSavings, 0);
+});
+check('067: a still-working partner\'s spare pay is not reinvested', () => {
+  const args = solo067({});
+  args.person2 = person({ currentAge: 50, retirementAge: 60, lifeExpectancy: 90, statePensionAmount: 0, pensionPot: 0,
+    cashIsaBalance: 0, ssIsaBalance: 0, lisaBalance: 0, otherSavings: [], takeHomePay: 100000, inheritanceAmount: 0 });
+  const r = projectJoint(args)[0];
+  // Pay covers all the spending, so the whole after-tax pension draw is surplus, and none of the pay.
+  assert.strictEqual(r.surplusReinvested, 40000 - 5486);
+});
+check('067: an inheritance fills the ISA allowance left that year, the rest goes into General investments', () => {
+  const r = projectJoint(solo067({ currentAge: 50, retirementAge: 60, ssIsaBalance: 1000, ssIsaContribution: 1000,
+    inheritanceAmount: 50000, inheritanceAge: 50 }))[0];
+  // £12,000 of the £20,000 allowance is used by contributions, so £8,000 goes into the ISA.
+  assert.strictEqual(r.p1SsIsa, 1000 + 8000);
+  assert.strictEqual(r.p1OtherSavings, 42000);
+});
+check('067: headline pension and savings income are in the both-retired year\'s pounds', () => {
+  const args = couple({}, {});
+  const rows = projectJoint(args);
+  const h = B().householdAtRetirement(args, rows);
+  const p1Ret = rows.find((r) => r.person1Age === 55);
+  const up = Math.pow(1.03, h.year - p1Ret.year);
+  near(h.perPerson[0].savingsIncome, (p1Ret.p1Isa + p1Ret.p1OtherSavings) * 0.04 * up);
+  const p1Start = rows.find((r) => r.person1Age === B().pensionStartAge(args.person1));
+  near(h.perPerson[0].pensionIncome, p1Start.p1Pension * 0.04 * Math.pow(1.03, h.year - p1Start.year));
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
