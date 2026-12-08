@@ -87,3 +87,16 @@ plan works when it pays for under two-thirds of the spending.
   "no gross-up" is narrowed if decision 2 is adopted); `CHANGELOG.md`;
   `USER_CHANGELOG` (user-facing: verdicts can change); bump the `sw.js`
   cache and `APP_VERSION`.
+
+## Addendum — 2026-12-08: decisions confirmed, and what the fix showed
+
+- The owner confirmed all five proposed decisions, including the
+  last-resort pension draw (decision 2).
+- With decision 2 in place, the "age 45, retire 60, £200k" plan doesn't
+  run out: the pension covers what the ISAs can't and the money lasts to
+  2066, past the 2062 plan end. Its ~£134k "unpaid" only existed because
+  the pension was never used. Plans relying on a pension they can't take
+  yet (the "retire 52" row) do now run out in the first unpaid year.
+- The supportable-age tests were re-tuned: a pension-only plan can't
+  retire before 57 (delta −8, was −14), and the "fixable" scenarios now
+  spend less than the 4%-rule draw so retiring later still fixes them.
