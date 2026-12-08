@@ -1101,7 +1101,7 @@ const importPlanFields = parsed => {
 // APP_VERSION must equal the suffix of CACHE in sw.js (tests/test-engine.js
 // checks this) — bump both together. It's passed to feedback.html so a
 // report can be matched to the build it came from.
-const APP_VERSION = 'v29';
+const APP_VERSION = 'v30';
 // feedback-config.js sets window.FEEDBACK_ENDPOINT (the feedback Worker's
 // URL). While it's empty, both "Send feedback" entry points stay hidden.
 // The app never sends plan data: feedback.html sends only what users type.
@@ -1113,6 +1113,18 @@ const FEEDBACK_HREF = typeof window !== 'undefined' && window.FEEDBACK_ENDPOINT 
 // the point that change shipped, so the sequence has intentional gaps
 // (v1, v2 never appear here — neither was user-facing).
 const USER_CHANGELOG = [{
+  version: 'v30',
+  date: '2026-12-08', // set to the actual merge date
+  title: 'A new layout: tabs instead of one long page',
+  items: [
+    'The planner is now split into five tabs: Plan, You, Spending, Charts and Explore. On a phone they sit at the bottom of the screen; on a computer, down the left side.',
+    'Your results stay in view while you change figures: a bar above the tabs on a phone (tap it for more), or a column beside the inputs on a computer.',
+    'Inputs are grouped into cards you open and close. On a phone, one card is open at a time.',
+    'With a partner, the You two tab has a switch to choose whose figures you’re editing.',
+    'What if, What matters most, the Advanced tools, the report and How we calculate this are now tiles in Explore.',
+    'Tapping a warning or an assumption takes you straight to the figure behind it. Reset has moved into the ⚙ Data menu.'
+  ]
+}, {
   version: 'v29',
   date: '2026-12-08', // set to the actual merge date
   title: 'Spending your plan can’t pay for now counts',

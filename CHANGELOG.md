@@ -9,6 +9,29 @@ This file is the complete change history — both what shipped and, for a
 non-trivial calculation change, why — in one place.
 
 
+## 2026-12-08 — Tabbed layout with folding cards and live results (066)
+
+- Implements `intent/066-tabbed-layout.md`, from mobile feedback that the
+  single page was too long to find things on.
+- **Tabs.** Plan, You (You two), Spending, Charts and Explore, routed by
+  the URL hash (`#explore/<tool>` for tools) so Back works. A bottom bar
+  below 1024px, a left sidebar above. No hash always opens Plan.
+- **Cards.** Every input group is a folding card with a closed-state
+  summary and an amber warning marker. One open at a time on phones, all
+  closed on each tab; independent and remembered on wide screens.
+- **Live results.** A results bar and summary sheet on phones (not on
+  Plan); a results column with a small savings chart on You and Spending
+  on wide screens.
+- **Moves.** A person switcher replaces side-by-side panels; What if, What
+  matters most, Advanced tools, Report and How we calculate this are
+  Explore tiles; Reset is in ⚙ Data; "Jump to" and the sticky banner are
+  removed. Assumption and warning links switch tab and person, open the
+  card and focus the field.
+- **Look.** Income after tax is the lead figure on Plan; refreshed card,
+  tab and dark-mode styling within the existing brand.
+- No engine change: all engine tests and the regression baseline pass.
+
+
 ## 2026-12-08 — Count spending that nothing pays for (065)
 
 - Implements `intent/065-unfunded-spending.md`, a calculation bug fix found
