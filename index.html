@@ -840,6 +840,16 @@ const UK_REFERENCE = {
     source: 'https://www.gov.uk/lifetime-isa',
     sourceLabel: 'GOV.UK: Lifetime ISA'
   },
+  // Normal minimum pension age (intent 064): the earliest age a workplace,
+  // personal or DB pension can be taken. 55 today, 57 from 6 April 2028
+  // (Finance Act 2022). Anyone who turns 55 before then keeps 55.
+  minimumPensionAge: {
+    current: 55,
+    raised: 57,
+    raisedFromYear: 2028,
+    source: 'https://www.gov.uk/government/publications/increasing-normal-minimum-pension-age/increasing-normal-minimum-pension-age',
+    sourceLabel: 'GOV.UK: increasing normal minimum pension age'
+  },
   // RPI for DB schemes with RPI-linked increases (intent 053). RPI has run
   // about 1 point above CPI; UKSA and HM Treasury are aligning it with CPIH
   // from February 2030, after which it's modelled as the inflation input.
@@ -1089,7 +1099,7 @@ const importPlanFields = parsed => {
 // APP_VERSION must equal the suffix of CACHE in sw.js (tests/test-engine.js
 // checks this) — bump both together. It's passed to feedback.html so a
 // report can be matched to the build it came from.
-const APP_VERSION = 'v27';
+const APP_VERSION = 'v28';
 // feedback-config.js sets window.FEEDBACK_ENDPOINT (the feedback Worker's
 // URL). While it's empty, both "Send feedback" entry points stay hidden.
 // The app never sends plan data: feedback.html sends only what users type.
@@ -1101,6 +1111,15 @@ const FEEDBACK_HREF = typeof window !== 'undefined' && window.FEEDBACK_ENDPOINT 
 // the point that change shipped, so the sequence has intentional gaps
 // (v1, v2 never appear here — neither was user-facing).
 const USER_CHANGELOG = [{
+  version: 'v28',
+  date: '2026-12-08', // set to the actual merge date
+  title: 'Pensions now start no earlier than the minimum pension age',
+  items: [
+    'A pension can’t be taken before the minimum pension age: 55 today, rising to 57 on 6 April 2028. If you turn 55 before 2028 you keep 55; otherwise it’s 57.',
+    'If you retire earlier, your pension keeps growing and your savings cover spending until then. The tax-free lump sum and pension withdrawals start at that age.',
+    'A new warning shows the gap, and the State Pension bridge now includes it. A DB pension can’t start before that age either.'
+  ]
+}, {
   version: 'v27',
   date: '2026-10-06', // set to the actual merge date
   title: 'Delete your account, and unsubscribe in one click',
@@ -1769,7 +1788,7 @@ const ExtraDbPensions = memo(function ExtraDbPensions({ person, onChange }) {
         removeButton(() => onChange('dbPensions', list.filter(x => x.id !== s.id)), "Remove this DB pension")),
       React.createElement("div", { className: "flex gap-2" },
         React.createElement(NumberField, { label: "Yearly amount (today's money)", field: "amount", value: s.amount, onChange: (f, v) => upd(s.id, f, v), max: 200000, prefix: "£", className: "flex-1" }),
-        React.createElement(NumberField, { label: "Start age", field: "startAge", value: s.startAge, onChange: (f, v) => upd(s.id, f, v), min: 50, max: 75, className: "w-24" })),
+        React.createElement(NumberField, { label: "Start age", field: "startAge", value: Math.max(s.startAge, pensionAccessAge(person)), onChange: (f, v) => upd(s.id, f, v), min: pensionAccessAge(person), max: 75, className: "w-24" })),
       React.createElement(IndexationPicker, { value: s.indexation, rate: s.indexRate, onIndexation: v => upd(s.id, 'indexation', v), onRate: v => upd(s.id, 'indexRate', v) }))),
     React.createElement("button", { type: "button", onClick: () => onChange('dbPensions', [...list, { id: makeId(), name: '', amount: 5000, startAge: DB_PENSION_DEFAULT_START_AGE, indexation: 'inflation', indexRate: 2.5 }]), className: "w-full py-2 rounded-lg border-2 border-dashed border-slate-300 text-sm font-semibold text-slate-500 hover:border-slate-400 hover:text-slate-700 transition-colors" }, "+ Add another DB pension"));
 });
@@ -1894,7 +1913,7 @@ const DbPensionInputs = memo(function DbPensionInputs({
     ...fieldProps(personKey, 'dbPensionStartAge', warnings, defaults),
     value: db.startAge,
     onChange: onChange,
-    min: 55,
+    min: pensionAccessAge(person),
     max: 75,
     accent: accent,
     subtitle: `Starts in ${CURRENT_YEAR + (db.startAge - person.currentAge)}`
@@ -2808,11 +2827,26 @@ function incomeTaxFor(taxableIncome, th) {
 // no migration needed (intent/025 decision 15). Shared by projectJoint()
 // and the display layer so both read the same defaults.
 const DB_PENSION_DEFAULT_START_AGE = 65;
+// Earliest age this person can take a pension (intent 064). The app holds
+// age, not date of birth: someone who turns 55 before 2028 (or already
+// has) gets 55; everyone else, including anyone turning 55 during 2028,
+// gets 57. Protected pension ages and ill-health retirement aren't modelled.
+function pensionAccessAge(p) {
+  const m = UK_REFERENCE.minimumPensionAge;
+  return CURRENT_YEAR + (m.current - p.currentAge) < m.raisedFromYear ? m.current : m.raised;
+}
+// The age pension drawdown and the tax-free lump sum start: retirement, or
+// the minimum pension age if that is later (intent 064).
+function pensionStartAge(p) {
+  return Math.max(p.retirementAge, pensionAccessAge(p));
+}
 function dbPensionOf(p) {
   return {
     name: p.dbPensionName || '',
     amount: p.dbPensionAmount > 0 ? p.dbPensionAmount : 0,
-    startAge: p.dbPensionStartAge ?? DB_PENSION_DEFAULT_START_AGE
+    // A DB pension can't start before the minimum pension age either; a
+    // lower saved value is read as that age (intent 064).
+    startAge: Math.max(p.dbPensionStartAge ?? DB_PENSION_DEFAULT_START_AGE, pensionAccessAge(p))
   };
 }
 // Years between retirement and DB pension start (intent/025 decision 7),
@@ -2863,7 +2897,7 @@ function dbPensionsOf(p) {
     if (s && s.amount > 0) schemes.push({
       name: s.name || '',
       amount: s.amount,
-      startAge: s.startAge ?? DB_PENSION_DEFAULT_START_AGE,
+      startAge: Math.max(s.startAge ?? DB_PENSION_DEFAULT_START_AGE, pensionAccessAge(p)),
       indexation: s.indexation || 'inflation',
       indexRate: s.indexRate ?? 2.5
     });
@@ -2938,6 +2972,7 @@ function projectJoint({
     pension: p.pensionPot,
     appliedLump: false,
     initialWithdrawal: 0,
+    drawStartAge: pensionStartAge(p),
     mCashIsaG: Math.pow(1 + p.cashIsaGrowth / 100, 1 / 12) - 1,
     mSsIsaG: Math.pow(1 + p.ssIsaGrowth / 100, 1 / 12) - 1,
     mLisaG: Math.pow(1 + p.lisaGrowth / 100, 1 / 12) - 1,
@@ -2991,10 +3026,14 @@ function projectJoint({
     const pp = people.map(p => {
       const age = p.cfg.currentAge + y;
       const retired = age >= p.cfg.retirementAge;
+      // The pension (lump sum and drawdown) opens at retirement or the
+      // minimum pension age, whichever is later (intent 064). Before that
+      // the pot keeps growing with no contributions, and savings fund the gap.
+      const pensionOpen = retired && age >= p.drawStartAge;
       const hasSP = age >= p.cfg.statePensionAge;
       let lumpSum = 0;
       let lumpSumExcess = 0;
-      if (retired && !p.appliedLump) {
+      if (pensionOpen && !p.appliedLump) {
         if (p.cfg.takeLumpSum) {
           // Tax-free cash = min(25% of pot, Lump Sum Allowance), per person.
           // Any excess simply stays in the pension and is taxed as income when
@@ -3021,6 +3060,7 @@ function projectJoint({
         p,
         age,
         retired,
+        pensionOpen,
         statePension: hasSP ? p.cfg.statePensionAmount * jInfl : 0,
         dbPension,
         workIncome,
@@ -3043,8 +3083,8 @@ function projectJoint({
     const totalGuaranteed = totalSP + totalDB;
     let totalPenW = 0;
     const penDraws = pp.map(x => {
-      if (!x.retired) return 0;
-      const d = Math.min(x.p.initialWithdrawal * inflM(x.age - x.p.cfg.retirementAge), x.p.pension);
+      if (!x.pensionOpen) return 0;
+      const d = Math.min(x.p.initialWithdrawal * inflM(x.age - x.p.drawStartAge), x.p.pension);
       totalPenW += d;
       return d;
     });
@@ -3129,7 +3169,7 @@ function projectJoint({
       p2TaxableIncome: pp[1] ? Math.round(taxableIncomes[1]) : 0,
       p1Tax: Math.round(taxes[0]),
       p2Tax: pp[1] ? Math.round(taxes[1]) : 0,
-      p1LumpSum: Math.round(pp[0].lumpSum),           // non-zero only in that person's retirement year
+      p1LumpSum: Math.round(pp[0].lumpSum),           // non-zero only in the year that person's pension opens (retirement or minimum pension age)
       p2LumpSum: pp[1] ? Math.round(pp[1].lumpSum) : 0,
       p1LumpSumExcess: Math.round(pp[0].lumpSumExcess),
       p2LumpSumExcess: pp[1] ? Math.round(pp[1].lumpSumExcess) : 0
@@ -3373,7 +3413,10 @@ function householdAtRetirement(args, projections) {
   const parts = people.map((p, i) => {
     const k = `p${i + 1}`;
     const retRow = projections.find(r => r[i === 0 ? 'person1Age' : 'person2Age'] === p.retirementAge);
-    const pensionIncome = retRow ? retRow[`${k}Pension`] * (args.withdrawalRate / 100) : 0;
+    // No pension income yet if this person is below the minimum pension age
+    // in that year (intent 064), the same way a later State Pension isn't counted.
+    const canDraw = p.currentAge + (bothYear - CURRENT_YEAR) >= pensionAccessAge(p);
+    const pensionIncome = retRow && canDraw ? retRow[`${k}Pension`] * (args.withdrawalRate / 100) : 0;
     // The withdrawal rate applies to ISA and other savings too (intent 037
     // addendum); those draws are tax-free.
     const savingsIncome = retRow ? (retRow[`${k}Isa`] + retRow[`${k}OtherSavings`]) * (args.withdrawalRate / 100) : 0;
@@ -3386,7 +3429,7 @@ function householdAtRetirement(args, projections) {
       db,
       tax: incomeTaxFor(pensionIncome + sp + db, th),
       potAtRetirement: retRow ? retRow[`${k}Pension`] + retRow[`${k}Isa`] + retRow[`${k}OtherSavings`] : 0,
-      lumpSum: retRow ? retRow[`${k}LumpSum`] : 0
+      lumpSum: (projections.find(r => r[i === 0 ? 'person1Age' : 'person2Age'] === pensionStartAge(p)) || {})[`${k}LumpSum`] || 0
     };
   });
   const sum = f => parts.reduce((s, x) => s + x[f], 0);
@@ -4001,14 +4044,20 @@ const BridgeBody = memo(function BridgeBody({ engineArgs, projections, inflation
     const spYear = CURRENT_YEAR + (p.statePensionAge - p.currentAge);
     return { name: isCouple ? p.name : 'You', retYear, spYear, years: Math.max(0, spYear - retYear), retAge: p.retirementAge, spAge: p.statePensionAge };
   }).filter(b => b.years > 0);
-  if (!bridges.length) return React.createElement("p", { className: "text-sm text-slate-600" }, "No bridge needed: everyone reaches State Pension age by the time they retire.");
-  const start = Math.min(...bridges.map(b => b.retYear));
-  const end = Math.max(...bridges.map(b => b.spYear)) - 1;
+  // Retiring before the minimum pension age is a bridge too (intent 064).
+  const pensionGaps = people.map(p => {
+    const accessAge = pensionAccessAge(p);
+    return { name: isCouple ? p.name : 'You', retYear: CURRENT_YEAR + (p.retirementAge - p.currentAge), accessYear: CURRENT_YEAR + (accessAge - p.currentAge), accessAge, years: Math.max(0, accessAge - p.retirementAge) };
+  }).filter(g => g.years > 0);
+  if (!bridges.length && !pensionGaps.length) return React.createElement("p", { className: "text-sm text-slate-600" }, "No bridge needed: everyone reaches State Pension age by the time they retire.");
+  const start = Math.min(...bridges.map(b => b.retYear), ...pensionGaps.map(g => g.retYear));
+  const end = Math.max(...bridges.map(b => b.spYear), ...pensionGaps.map(g => g.accessYear)) - 1;
   const rows = projections.filter(r => r.year >= start && r.year <= end);
   const drawnToday = rows.reduce((s, r) => s + deflate(r.pensionWithdrawal + r.isaWithdrawal + r.otherSavingsWithdrawal, r.year, inflationRate), 0);
   const fc = formatCurrency;
   return React.createElement("div", { className: "space-y-4" },
     bridges.map(b => React.createElement("p", { key: b.name, className: "text-sm text-slate-700" }, React.createElement("span", { className: "font-semibold text-slate-900" }, b.name), b.years === 1 ? `: 1-year bridge in ${b.retYear} (age ${b.retAge}), before State Pension starts in ${b.spYear}.` : `: ${b.years}-year bridge, ${b.retYear} to ${b.spYear - 1} (age ${b.retAge} to ${b.spAge - 1}), before State Pension starts in ${b.spYear}.`)),
+    pensionGaps.map(g => React.createElement("p", { key: `pension-${g.name}`, className: "text-sm text-slate-700" }, React.createElement("span", { className: "font-semibold text-slate-900" }, g.name), `: no pension can be taken until ${g.accessYear} (age ${g.accessAge}, the minimum pension age), so savings cover ${g.years === 1 ? '1 year' : `${g.years} years`} after retiring.`)),
     React.createElement("p", { className: "text-sm text-slate-700" }, `Across ${start} to ${end}, about `, React.createElement("span", { className: "font-semibold text-slate-900" }, roundToday(drawnToday)), " (today's money) comes from pensions and savings."),
     React.createElement("div", { className: "overflow-x-auto" }, React.createElement("table", { className: "w-full text-xs" },
       React.createElement("thead", null, React.createElement("tr", { className: "text-left uppercase tracking-wide text-slate-500" },
@@ -5206,7 +5255,10 @@ function RetirementCalculator() {
       isa,
       otherSavings,
       total: pension + isa + otherSavings,
-      lumpSum: row[`p${key}LumpSum`],
+      // The lump sum is taken when the pension opens, which can be after
+      // retirement (intent 064).
+      lumpSum: (projections.find(r => r[key === 1 ? 'person1Age' : 'person2Age'] === pensionStartAge(person)) || {})[`p${key}LumpSum`] || 0,
+      pensionStartAge: pensionStartAge(person) > person.retirementAge ? pensionStartAge(person) : null,
       pensionIncome: pension * (d.wr / 100)
     };
   };
@@ -5276,6 +5328,8 @@ function RetirementCalculator() {
       const add = (text, inline, fields) => w.push({ text: `${label}: ${text}`, inline, person: key, fields, target: `field-${key}-${fields[0]}` });
       const aa = formatCurrency(UK_REFERENCE.pensionAnnualAllowance.amount);
       if ((p.pensionContribution + p.employerContribution) * 12 > UK_REFERENCE.pensionAnnualAllowance.amount) add(`pension contributions exceed ${aa} annual allowance`, `Your and your employer's contributions add up to more than the ${aa} annual allowance; the excess isn't counted.`, ['employerContribution']);
+      const accessAge = pensionAccessAge(p);
+      if (p.retirementAge < accessAge) add(`${accessAge - p.retirementAge}-year gap before you can take your pension (age ${accessAge})`, `${accessAge - p.retirementAge}-year gap before the pension can be taken at ${accessAge}, the minimum pension age. Savings cover it until then.`, ['retirementAge']);
       if (p.retirementAge < p.statePensionAge) add(`${p.statePensionAge - p.retirementAge}-year gap before State Pension starts`, `${p.statePensionAge - p.retirementAge}-year gap before State Pension starts at ${p.statePensionAge}.`, ['retirementAge']);
       const dbGap = dbPensionGapYears(p);
       if (dbGap > 0) add(`${dbGap}-year gap before Defined Benefit (DB) Pension starts`, `${dbGap}-year gap before the DB pension starts.`, ['retirementAge']);
@@ -5813,9 +5867,9 @@ function RetirementCalculator() {
     className: "text-xs text-slate-500 mb-0.5"
   }, "Total"), /*#__PURE__*/React.createElement("p", {
     className: "font-bold text-slate-900 tabular text-sm"
-  }, formatCurrency(s.total)))), s.lumpSum > 0 && /*#__PURE__*/React.createElement("p", {
+  }, formatCurrency(s.total)))), (s.lumpSum > 0 || s.pensionStartAge) && /*#__PURE__*/React.createElement("p", {
     className: "text-xs text-slate-500 mt-3 text-center"
-  }, "Incl. ", formatCurrency(s.lumpSum), " tax-free lump sum")))), /*#__PURE__*/React.createElement("div", {
+  }, s.pensionStartAge ? `Pension can be taken from age ${s.pensionStartAge}${s.lumpSum > 0 ? `, with a ${formatCurrency(s.lumpSum)} tax-free lump sum` : ''}` : `Incl. ${formatCurrency(s.lumpSum)} tax-free lump sum`)))), /*#__PURE__*/React.createElement("div", {
     className: "grid grid-cols-1 lg:grid-cols-3 gap-8"
   }, /*#__PURE__*/React.createElement("div", {
     className: "lg:col-span-1 space-y-6"

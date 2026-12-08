@@ -9,6 +9,29 @@ This file is the complete change history — both what shipped and, for a
 non-trivial calculation change, why — in one place.
 
 
+## 2026-12-08 — Minimum pension age (064)
+
+- Implements `intent/064-minimum-pension-age.md`, a calculation bug fix.
+- **Why:** the engine opened the pension (lump sum and drawdown) at
+  retirement, whatever the age, so a plan retiring at 50 drew its pension
+  at 50. UK law sets a normal minimum pension age of 55, rising to 57 on
+  6 April 2028 (Finance Act 2022) for anyone who doesn't turn 55 before then.
+- **Engine.** `UK_REFERENCE.minimumPensionAge`, `pensionAccessAge()` (55 or
+  57 from current age; turning 55 during 2028 gets 57) and
+  `pensionStartAge()`. The lump sum and the 4%-rule withdrawal start at the
+  later of retirement and that age, and the withdrawal is uprated from there.
+  Before then the pot grows with no contributions and savings fund the gap.
+  DB start ages are read as at least the access age.
+  `householdAtRetirement` counts no pension income below the access age.
+  Plans that retire at or after the access age are unchanged (baseline
+  fixture unchanged).
+- **App.** A new warning on Retirement Age, a line in the State Pension
+  bridge, "Pension can be taken from age N" on the summary card, and the DB
+  start age minimum follows the access age.
+- Not modelled: protected pension ages, ill-health retirement, exact date
+  of birth, any rise beyond 57 (§7 #19). MCP engine and `llms-full.txt`
+  updated. v28.
+
 ## 2026-10-06 — Account data controls (063)
 
 - Implements `intent/063-account-data-controls.md`: the database half of

@@ -66,6 +66,16 @@ const UK_REFERENCE = {
     source: 'https://www.gov.uk/lifetime-isa',
     sourceLabel: 'GOV.UK: Lifetime ISA'
   },
+  // Normal minimum pension age (intent 064): the earliest age a workplace,
+  // personal or DB pension can be taken. 55 today, 57 from 6 April 2028
+  // (Finance Act 2022). Anyone who turns 55 before then keeps 55.
+  minimumPensionAge: {
+    current: 55,
+    raised: 57,
+    raisedFromYear: 2028,
+    source: 'https://www.gov.uk/government/publications/increasing-normal-minimum-pension-age/increasing-normal-minimum-pension-age',
+    sourceLabel: 'GOV.UK: increasing normal minimum pension age'
+  },
   // RPI for DB schemes with RPI-linked increases (intent 053). RPI has run
   // about 1 point above CPI; UKSA and HM Treasury are aligning it with CPIH
   // from February 2030, after which it's modelled as the inflation input.
@@ -213,11 +223,26 @@ function incomeTaxFor(taxableIncome, th) {
 // no migration needed (intent/025 decision 15). Shared by projectJoint()
 // and the display layer so both read the same defaults.
 const DB_PENSION_DEFAULT_START_AGE = 65;
+// Earliest age this person can take a pension (intent 064). The app holds
+// age, not date of birth: someone who turns 55 before 2028 (or already
+// has) gets 55; everyone else, including anyone turning 55 during 2028,
+// gets 57. Protected pension ages and ill-health retirement aren't modelled.
+function pensionAccessAge(p) {
+  const m = UK_REFERENCE.minimumPensionAge;
+  return CURRENT_YEAR + (m.current - p.currentAge) < m.raisedFromYear ? m.current : m.raised;
+}
+// The age pension drawdown and the tax-free lump sum start: retirement, or
+// the minimum pension age if that is later (intent 064).
+function pensionStartAge(p) {
+  return Math.max(p.retirementAge, pensionAccessAge(p));
+}
 function dbPensionOf(p) {
   return {
     name: p.dbPensionName || '',
     amount: p.dbPensionAmount > 0 ? p.dbPensionAmount : 0,
-    startAge: p.dbPensionStartAge ?? DB_PENSION_DEFAULT_START_AGE
+    // A DB pension can't start before the minimum pension age either; a
+    // lower saved value is read as that age (intent 064).
+    startAge: Math.max(p.dbPensionStartAge ?? DB_PENSION_DEFAULT_START_AGE, pensionAccessAge(p))
   };
 }
 // Years between retirement and DB pension start (intent/025 decision 7),
@@ -268,7 +293,7 @@ function dbPensionsOf(p) {
     if (s && s.amount > 0) schemes.push({
       name: s.name || '',
       amount: s.amount,
-      startAge: s.startAge ?? DB_PENSION_DEFAULT_START_AGE,
+      startAge: Math.max(s.startAge ?? DB_PENSION_DEFAULT_START_AGE, pensionAccessAge(p)),
       indexation: s.indexation || 'inflation',
       indexRate: s.indexRate ?? 2.5
     });
@@ -343,6 +368,7 @@ function projectJoint({
     pension: p.pensionPot,
     appliedLump: false,
     initialWithdrawal: 0,
+    drawStartAge: pensionStartAge(p),
     mCashIsaG: Math.pow(1 + p.cashIsaGrowth / 100, 1 / 12) - 1,
     mSsIsaG: Math.pow(1 + p.ssIsaGrowth / 100, 1 / 12) - 1,
     mLisaG: Math.pow(1 + p.lisaGrowth / 100, 1 / 12) - 1,
@@ -396,10 +422,14 @@ function projectJoint({
     const pp = people.map(p => {
       const age = p.cfg.currentAge + y;
       const retired = age >= p.cfg.retirementAge;
+      // The pension (lump sum and drawdown) opens at retirement or the
+      // minimum pension age, whichever is later (intent 064). Before that
+      // the pot keeps growing with no contributions, and savings fund the gap.
+      const pensionOpen = retired && age >= p.drawStartAge;
       const hasSP = age >= p.cfg.statePensionAge;
       let lumpSum = 0;
       let lumpSumExcess = 0;
-      if (retired && !p.appliedLump) {
+      if (pensionOpen && !p.appliedLump) {
         if (p.cfg.takeLumpSum) {
           // Tax-free cash = min(25% of pot, Lump Sum Allowance), per person.
           // Any excess simply stays in the pension and is taxed as income when
@@ -426,6 +456,7 @@ function projectJoint({
         p,
         age,
         retired,
+        pensionOpen,
         statePension: hasSP ? p.cfg.statePensionAmount * jInfl : 0,
         dbPension,
         workIncome,
@@ -448,8 +479,8 @@ function projectJoint({
     const totalGuaranteed = totalSP + totalDB;
     let totalPenW = 0;
     const penDraws = pp.map(x => {
-      if (!x.retired) return 0;
-      const d = Math.min(x.p.initialWithdrawal * inflM(x.age - x.p.cfg.retirementAge), x.p.pension);
+      if (!x.pensionOpen) return 0;
+      const d = Math.min(x.p.initialWithdrawal * inflM(x.age - x.p.drawStartAge), x.p.pension);
       totalPenW += d;
       return d;
     });
@@ -534,7 +565,7 @@ function projectJoint({
       p2TaxableIncome: pp[1] ? Math.round(taxableIncomes[1]) : 0,
       p1Tax: Math.round(taxes[0]),
       p2Tax: pp[1] ? Math.round(taxes[1]) : 0,
-      p1LumpSum: Math.round(pp[0].lumpSum),           // non-zero only in that person's retirement year
+      p1LumpSum: Math.round(pp[0].lumpSum),           // non-zero only in the year that person's pension opens (retirement or minimum pension age)
       p2LumpSum: pp[1] ? Math.round(pp[1].lumpSum) : 0,
       p1LumpSumExcess: Math.round(pp[0].lumpSumExcess),
       p2LumpSumExcess: pp[1] ? Math.round(pp[1].lumpSumExcess) : 0
@@ -778,7 +809,10 @@ function householdAtRetirement(args, projections) {
   const parts = people.map((p, i) => {
     const k = `p${i + 1}`;
     const retRow = projections.find(r => r[i === 0 ? 'person1Age' : 'person2Age'] === p.retirementAge);
-    const pensionIncome = retRow ? retRow[`${k}Pension`] * (args.withdrawalRate / 100) : 0;
+    // No pension income yet if this person is below the minimum pension age
+    // in that year (intent 064), the same way a later State Pension isn't counted.
+    const canDraw = p.currentAge + (bothYear - CURRENT_YEAR) >= pensionAccessAge(p);
+    const pensionIncome = retRow && canDraw ? retRow[`${k}Pension`] * (args.withdrawalRate / 100) : 0;
     // The withdrawal rate applies to ISA and other savings too (intent 037
     // addendum); those draws are tax-free.
     const savingsIncome = retRow ? (retRow[`${k}Isa`] + retRow[`${k}OtherSavings`]) * (args.withdrawalRate / 100) : 0;
@@ -791,7 +825,7 @@ function householdAtRetirement(args, projections) {
       db,
       tax: incomeTaxFor(pensionIncome + sp + db, th),
       potAtRetirement: retRow ? retRow[`${k}Pension`] + retRow[`${k}Isa`] + retRow[`${k}OtherSavings`] : 0,
-      lumpSum: retRow ? retRow[`${k}LumpSum`] : 0
+      lumpSum: (projections.find(r => r[i === 0 ? 'person1Age' : 'person2Age'] === pensionStartAge(p)) || {})[`${k}LumpSum`] || 0
     };
   });
   const sum = f => parts.reduce((s, x) => s + x[f], 0);
@@ -1012,5 +1046,5 @@ function planToEngineArgs(plan, advanced) {
   }, advanced);
 }
 
-export const METHODOLOGY = "# UK Retirement Planner: full methodology\n\n> Plain-text description of how the UK Retirement Planner (https://aggallim.github.io/retirement-planner/) calculates its projections, for AI assistants and search tools that cite it. The figures are illustrative projections under the user's own assumptions, not financial advice. Reference figures are for the 2026/27 UK tax year.\n\n## What the tool is\n\nA free, browser-based retirement calculator for UK residents. It runs entirely on the user's device: plan figures are stored in the browser's local storage and never uploaded, with no bank connection and no analytics. Simple mode needs no account. Advanced mode (an invite-only beta) uses an email sign-in; the account holds only the email address, a marketing choice and an access flag. Optional feedback sends only what the user types. Privacy notice: https://aggallim.github.io/retirement-planner/privacy.html It supports one person or a couple, and offers two modes:\n\n- **Simple** (default): the full core model described below.\n- **Advanced** (beta): adds spending phases, one-off costs, a home and downsizing model, more than one Defined Benefit pension per person with its own indexation, saved scenarios and comparison, a pension-versus-ISA-versus-cash comparison, a bridge-to-State-Pension view, a Monte Carlo simulation and a printable report.\n\n## Inputs\n\nPer person: current age, retirement age, life expectancy (75 to 110; default 81, the rounded ONS UK period life expectancy at birth for 2022 to 2024), pension pot, monthly personal and employer pension contributions, pension growth rate, whether to take the 25% tax-free lump sum, Cash ISA, Stocks & Shares ISA and Lifetime ISA (balance, monthly contribution, growth rate each), any number of other savings accounts (three in Simple mode), State Pension age and amount, one Defined Benefit pension (amount, start age), an expected inheritance (amount, age), and, in couple mode, take-home pay while the other partner has retired.\n\nHousehold: annual spending excluding the mortgage (today's money), annual healthcare costs (today's money), monthly mortgage payment, years left and interest rate, inflation rate (2%, 3% or 4%), and withdrawal rate (3% to 5%).\n\n## The projection (one row per calendar year)\n\n1. **Accumulation.** Until each person's retirement age, balances grow monthly at `(1 + annual rate)^(1/12) − 1`, with contributions added monthly. Pension contributions (personal + employer) are capped at the £60,000 annual allowance. ISA contributions are capped at the £20,000 combined allowance (Cash ISA + Stocks & Shares ISA + Lifetime ISA); the Lifetime ISA is limited to £4,000 a year, receives a 25% government bonus, and stops taking contributions at age 50.\n2. **At retirement.** If chosen, the tax-free lump sum is the lower of 25% of the pension pot and the £268,275 Lump Sum Allowance; it moves into the Stocks & Shares ISA. The first-year pension withdrawal is fixed at withdrawal rate × the remaining pension pot.\n3. **Decumulation.** The pension withdrawal rises with inflation each year (the \"4% rule\" style, not a percentage of the declining balance), capped at what is left in the pot.\n4. **Spending.** From the first person's retirement, the household's target spending is (annual spending + healthcare) × (1 + inflation)^years, plus mortgage payments while the mortgage runs. It is paid from, in order: State Pension and DB pensions (pooled), the still-working partner's take-home pay (couple mode only), pension withdrawals after Income Tax, then savings in a fixed order: other savings, Cash ISA, Stocks & Shares ISA, then the Lifetime ISA (only from age 60). In couple mode each savings tier is drawn in proportion to each retired person's balance.\n5. **Income Tax.** Each person's pension withdrawal + State Pension + DB pensions is taxed separately, using England, Wales and Northern Ireland rates: Personal Allowance £12,570, reduced by £1 for every £2 of income above £100,000; 20% up to £50,270; 40% above that; 45% above £125,140. Thresholds are frozen until the 2030/31 tax year, then rise with the inflation input. ISA, Lifetime ISA and other-savings withdrawals, take-home pay (already net) and the tax-free lump sum are not taxed. There is no gross-up: tax reduces net income and the shortfall comes from savings.\n6. **State Pension and DB pensions.** Both start at their own ages and are uprated from today by the inflation input. In Advanced mode a DB scheme can instead use CPI capped at a rate, RPI (modelled as inflation + 1 percentage point until 2030, then equal to inflation, reflecting RPI's alignment with CPIH from 2030), a fixed rate, or no increases.\n7. **Mortgage.** The outstanding balance is the present value of the remaining monthly payments at the mortgage interest rate. Payments and the payoff year are the user's inputs.\n8. **Depletion.** The money is treated as run out in the first year, from the first retirement onward, when total pensions + ISAs + other savings fall below £1,000. The plan end is the later of the two life expectancies.\n\n## Headline results\n\n- **Can I retire?** \"On track\" if the money lasts beyond the plan end; otherwise the year it runs out. The tool also searches for the earliest (or the latest needed) shared change in retirement age that keeps the plan funded, within ages 50 to 75.\n- **Pot at retirement**: total savings in the first year everyone is retired.\n- **Sustainable income after tax**: in that same year, the withdrawal rate applied to each person's pension pot (taxed) and to their ISAs and other savings (tax-free), plus State Pension and DB pensions already being paid, minus Income Tax.\n- **Living Standard**: that income in today's money, compared with the Pensions UK Retirement Living Standards 2026 (after tax, excluding housing costs, outside London). One person: minimum £13,900, moderate £32,700, comfortable £45,400. Two people: £22,500, £45,400, £62,700.\n- **Today's money**: a future amount divided by (1 + inflation)^(year − 2026).\n- **Estimated Income Tax over retirement**: the sum of each year's tax from first retirement to plan end, also shown with each year deflated to today's money.\n\n## Analysis tools\n\n- **What if?**: change retirement age (±5 years, shared), spending (±30%), growth (±3 points on every account) and an extra pension contribution, and compare with the current plan.\n- **What matters most**: nine one-at-a-time changes (retire 2 years later or earlier, spend 10% less or more, growth ±1 point, inflation +1 point, £100 a month more into each pension, plan for 5 more years), ranked by the change in money left at the plan end in today's money. These describe the model's response, not recommendations.\n- **Monte Carlo (Advanced)**: 1,000 runs with each year's growth varied by a normal distribution (12% standard deviation for pensions, Stocks & Shares ISA and Lifetime ISA; 1% for cash), reporting the share of runs in which the money lasts and the 10th, 50th and 90th percentile of total savings in today's money. The volatilities are illustrative.\n- **Pension vs ISA vs cash (Advanced)**: adds an extra monthly amount to a pension (grossed up by 25% basic-rate relief at source), a Stocks & Shares ISA or a Cash ISA (within the allowance), or other savings, and compares results.\n- **Downsizing (Advanced)**: at the chosen age, released cash = sale price − moving costs − new home cost − any mortgage owed, added to savings; the home itself is never counted as savings.\n\n## Known limitations\n\n- Fixed growth rates outside the optional simulation; no sequence-of-returns risk in the main projection.\n- One inflation rate for all spending, State Pension and (by default) DB pensions.\n- Scottish Income Tax, tax on savings interest outside ISAs, Marriage Allowance, inheritance tax and care-home costs beyond the healthcare input are not modelled.\n- Salary is only modelled as the still-working partner's take-home pay in couple mode, with no real pay growth.\n- DB scheme commutation, survivor's pensions and DB interaction with pension allowances are not modelled.\n- Allowances (£20,000 ISA, £4,000 LISA, £60,000 pension, £268,275 Lump Sum Allowance) are held flat in nominal terms.\n\n## Sources\n\n- Income Tax rates: https://www.gov.uk/income-tax-rates\n- Threshold freeze to 5 April 2031: https://www.gov.uk/government/publications/maintaining-income-tax-and-equivalent-national-insurance-contributions-thresholds-until-5-april-2031\n- New State Pension (£241.30 a week, £12,548 a year in 2026/27): https://www.gov.uk/new-state-pension/what-youll-get\n- Lump Sum Allowance: https://www.gov.uk/tax-on-your-private-pension/lump-sum-allowance\n- Pension annual allowance: https://www.gov.uk/tax-on-your-private-pension/annual-allowance\n- ISAs: https://www.gov.uk/individual-savings-accounts\n- Lifetime ISA: https://www.gov.uk/lifetime-isa\n- RPI reform: https://www.gov.uk/government/consultations/a-response-to-the-consultation-on-the-reform-to-retail-prices-index-rpi-methodology\n- Retirement Living Standards: https://www.retirementlivingstandards.org.uk/details\n- Life expectancy: https://www.ons.gov.uk/peoplepopulationandcommunity/birthsdeathsandmarriages/lifeexpectancies/bulletins/nationallifetablesunitedkingdom/2022to2024\n\nNot financial advice. For personal recommendations, speak to a regulated financial adviser.\n";
+export const METHODOLOGY = "# UK Retirement Planner: full methodology\n\n> Plain-text description of how the UK Retirement Planner (https://aggallim.github.io/retirement-planner/) calculates its projections, for AI assistants and search tools that cite it. The figures are illustrative projections under the user's own assumptions, not financial advice. Reference figures are for the 2026/27 UK tax year.\n\n## What the tool is\n\nA free, browser-based retirement calculator for UK residents. It runs entirely on the user's device: plan figures are stored in the browser's local storage and never uploaded, with no bank connection and no analytics. Simple mode needs no account. Advanced mode (an invite-only beta) uses an email sign-in; the account holds only the email address, a marketing choice and an access flag. Optional feedback sends only what the user types. Privacy notice: https://aggallim.github.io/retirement-planner/privacy.html It supports one person or a couple, and offers two modes:\n\n- **Simple** (default): the full core model described below.\n- **Advanced** (beta): adds spending phases, one-off costs, a home and downsizing model, more than one Defined Benefit pension per person with its own indexation, saved scenarios and comparison, a pension-versus-ISA-versus-cash comparison, a bridge-to-State-Pension view, a Monte Carlo simulation and a printable report.\n\n## Inputs\n\nPer person: current age, retirement age, life expectancy (75 to 110; default 81, the rounded ONS UK period life expectancy at birth for 2022 to 2024), pension pot, monthly personal and employer pension contributions, pension growth rate, whether to take the 25% tax-free lump sum, Cash ISA, Stocks & Shares ISA and Lifetime ISA (balance, monthly contribution, growth rate each), any number of other savings accounts (three in Simple mode), State Pension age and amount, one Defined Benefit pension (amount, start age), an expected inheritance (amount, age), and, in couple mode, take-home pay while the other partner has retired.\n\nHousehold: annual spending excluding the mortgage (today's money), annual healthcare costs (today's money), monthly mortgage payment, years left and interest rate, inflation rate (2%, 3% or 4%), and withdrawal rate (3% to 5%).\n\n## The projection (one row per calendar year)\n\n1. **Accumulation.** Until each person's retirement age, balances grow monthly at `(1 + annual rate)^(1/12) − 1`, with contributions added monthly. Pension contributions (personal + employer) are capped at the £60,000 annual allowance. ISA contributions are capped at the £20,000 combined allowance (Cash ISA + Stocks & Shares ISA + Lifetime ISA); the Lifetime ISA is limited to £4,000 a year, receives a 25% government bonus, and stops taking contributions at age 50.\n2. **When the pension opens.** A pension (workplace, personal or DB) can't be taken before the minimum pension age: 55 for anyone who turns 55 before 2028, otherwise 57 (it rises on 6 April 2028). The tool works this out from current age; protected pension ages and ill-health retirement are not modelled. Someone who retires earlier stops contributing, their pot keeps growing, and savings fund spending until the pension opens. At retirement or the minimum pension age, whichever is later: if chosen, the tax-free lump sum is the lower of 25% of the pension pot and the £268,275 Lump Sum Allowance; it moves into the Stocks & Shares ISA. The first-year pension withdrawal is fixed at withdrawal rate × the remaining pension pot.\n3. **Decumulation.** The pension withdrawal rises with inflation each year (the \"4% rule\" style, not a percentage of the declining balance), capped at what is left in the pot.\n4. **Spending.** From the first person's retirement, the household's target spending is (annual spending + healthcare) × (1 + inflation)^years, plus mortgage payments while the mortgage runs. It is paid from, in order: State Pension and DB pensions (pooled), the still-working partner's take-home pay (couple mode only), pension withdrawals after Income Tax, then savings in a fixed order: other savings, Cash ISA, Stocks & Shares ISA, then the Lifetime ISA (only from age 60). In couple mode each savings tier is drawn in proportion to each retired person's balance.\n5. **Income Tax.** Each person's pension withdrawal + State Pension + DB pensions is taxed separately, using England, Wales and Northern Ireland rates: Personal Allowance £12,570, reduced by £1 for every £2 of income above £100,000; 20% up to £50,270; 40% above that; 45% above £125,140. Thresholds are frozen until the 2030/31 tax year, then rise with the inflation input. ISA, Lifetime ISA and other-savings withdrawals, take-home pay (already net) and the tax-free lump sum are not taxed. There is no gross-up: tax reduces net income and the shortfall comes from savings.\n6. **State Pension and DB pensions.** Both start at their own ages and are uprated from today by the inflation input. In Advanced mode a DB scheme can instead use CPI capped at a rate, RPI (modelled as inflation + 1 percentage point until 2030, then equal to inflation, reflecting RPI's alignment with CPIH from 2030), a fixed rate, or no increases.\n7. **Mortgage.** The outstanding balance is the present value of the remaining monthly payments at the mortgage interest rate. Payments and the payoff year are the user's inputs.\n8. **Depletion.** The money is treated as run out in the first year, from the first retirement onward, when total pensions + ISAs + other savings fall below £1,000. The plan end is the later of the two life expectancies.\n\n## Headline results\n\n- **Can I retire?** \"On track\" if the money lasts beyond the plan end; otherwise the year it runs out. The tool also searches for the earliest (or the latest needed) shared change in retirement age that keeps the plan funded, within ages 50 to 75.\n- **Pot at retirement**: total savings in the first year everyone is retired.\n- **Sustainable income after tax**: in that same year, the withdrawal rate applied to each person's pension pot (taxed; nothing for anyone below the minimum pension age that year) and to their ISAs and other savings (tax-free), plus State Pension and DB pensions already being paid, minus Income Tax.\n- **Living Standard**: that income in today's money, compared with the Pensions UK Retirement Living Standards 2026 (after tax, excluding housing costs, outside London). One person: minimum £13,900, moderate £32,700, comfortable £45,400. Two people: £22,500, £45,400, £62,700.\n- **Today's money**: a future amount divided by (1 + inflation)^(year − 2026).\n- **Estimated Income Tax over retirement**: the sum of each year's tax from first retirement to plan end, also shown with each year deflated to today's money.\n\n## Analysis tools\n\n- **What if?**: change retirement age (±5 years, shared), spending (±30%), growth (±3 points on every account) and an extra pension contribution, and compare with the current plan.\n- **What matters most**: nine one-at-a-time changes (retire 2 years later or earlier, spend 10% less or more, growth ±1 point, inflation +1 point, £100 a month more into each pension, plan for 5 more years), ranked by the change in money left at the plan end in today's money. These describe the model's response, not recommendations.\n- **Monte Carlo (Advanced)**: 1,000 runs with each year's growth varied by a normal distribution (12% standard deviation for pensions, Stocks & Shares ISA and Lifetime ISA; 1% for cash), reporting the share of runs in which the money lasts and the 10th, 50th and 90th percentile of total savings in today's money. The volatilities are illustrative.\n- **Pension vs ISA vs cash (Advanced)**: adds an extra monthly amount to a pension (grossed up by 25% basic-rate relief at source), a Stocks & Shares ISA or a Cash ISA (within the allowance), or other savings, and compares results.\n- **Downsizing (Advanced)**: at the chosen age, released cash = sale price − moving costs − new home cost − any mortgage owed, added to savings; the home itself is never counted as savings.\n\n## Known limitations\n\n- Fixed growth rates outside the optional simulation; no sequence-of-returns risk in the main projection.\n- One inflation rate for all spending, State Pension and (by default) DB pensions.\n- Scottish Income Tax, tax on savings interest outside ISAs, Marriage Allowance, inheritance tax and care-home costs beyond the healthcare input are not modelled.\n- Salary is only modelled as the still-working partner's take-home pay in couple mode, with no real pay growth.\n- DB scheme commutation, survivor's pensions and DB interaction with pension allowances are not modelled.\n- The minimum pension age is set from current age, not date of birth; protected pension ages, ill-health early retirement and any rise beyond 57 are not modelled.\n- Allowances (£20,000 ISA, £4,000 LISA, £60,000 pension, £268,275 Lump Sum Allowance) are held flat in nominal terms.\n\n## Sources\n\n- Income Tax rates: https://www.gov.uk/income-tax-rates\n- Threshold freeze to 5 April 2031: https://www.gov.uk/government/publications/maintaining-income-tax-and-equivalent-national-insurance-contributions-thresholds-until-5-april-2031\n- New State Pension (£241.30 a week, £12,548 a year in 2026/27): https://www.gov.uk/new-state-pension/what-youll-get\n- Minimum pension age rising to 57: https://www.gov.uk/government/publications/increasing-normal-minimum-pension-age/increasing-normal-minimum-pension-age\n- Lump Sum Allowance: https://www.gov.uk/tax-on-your-private-pension/lump-sum-allowance\n- Pension annual allowance: https://www.gov.uk/tax-on-your-private-pension/annual-allowance\n- ISAs: https://www.gov.uk/individual-savings-accounts\n- Lifetime ISA: https://www.gov.uk/lifetime-isa\n- RPI reform: https://www.gov.uk/government/consultations/a-response-to-the-consultation-on-the-reform-to-retail-prices-index-rpi-methodology\n- Retirement Living Standards: https://www.retirementlivingstandards.org.uk/details\n- Life expectancy: https://www.ons.gov.uk/peoplepopulationandcommunity/birthsdeathsandmarriages/lifeexpectancies/bulletins/nationallifetablesunitedkingdom/2022to2024\n\nNot financial advice. For personal recommendations, speak to a regulated financial adviser.\n";
 export { CURRENT_YEAR, UK_REFERENCE, projectJoint, planSummary, planToEngineArgs, applyWhatIf, sensitivityAnalysis, householdAtRetirement, dbPensionsOf, deflate, findSupportableDelta, computeTaxNotes };
