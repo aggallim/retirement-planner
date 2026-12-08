@@ -155,7 +155,7 @@ function loadEngine(html) {
   };
   const batch = {};
   ['mortgageBalance', 'dbIndexFactor', 'dbPensionsOf', 'spendingPhaseFactor', 'livingStandardLevel', 'householdAtRetirement',
-    'planSummary', 'applyWhatIf', 'sensitivityAnalysis', 'runMonteCarlo', 'planForMode', 'planToEngineArgs', 'describeClamp'].forEach((n) => { batch[n] = plain(n); });
+    'planSummary', 'applyWhatIf', 'sensitivityAnalysis', 'runMonteCarlo', 'planForMode', 'planToEngineArgs', 'describeClamp', 'pensionAccessAge', 'pensionStartAge'].forEach((n) => { batch[n] = plain(n); });
   return {
     batch,
     isaContributionsFor, isaContributionMax,
@@ -1816,6 +1816,51 @@ check('accounts: the app sends the consent wording version, never a consent time
     'profiles_suppress_on_delete', 'unsubscribe_by_token', 'private.marketing_list', 'private.inactive_accounts',
     'delete-unconfirmed-signups'].forEach(name => assert.ok(schema.includes(name), `schema.sql lacks ${name}`));
   ['delete-account', 'unsubscribe'].forEach(fn => assert.ok(fs.existsSync(path.join(root, 'tools', 'accounts', 'functions', fn, 'index.ts')), `${fn} function missing`));
+});
+
+// intent 064: minimum pension age, 55 now and 57 from 6 April 2028.
+check('pensionAccessAge: 55 if the person turns 55 before 2028, otherwise 57', () => {
+  const lastOn55 = 55 - (UK_REFERENCE.minimumPensionAge.raisedFromYear - CURRENT_YEAR) + 1; // youngest age today who turns 55 before 2028
+  assert.strictEqual(B().pensionAccessAge({ currentAge: lastOn55 }), 55);
+  assert.strictEqual(B().pensionAccessAge({ currentAge: lastOn55 - 1 }), 57); // turns 55 during 2028: conservative 57
+  assert.strictEqual(B().pensionAccessAge({ currentAge: 35 }), 57);
+  assert.strictEqual(B().pensionAccessAge({ currentAge: 60 }), 55);
+  assert.strictEqual(B().pensionStartAge({ currentAge: 35, retirementAge: 52 }), 57);
+  assert.strictEqual(B().pensionStartAge({ currentAge: 35, retirementAge: 60 }), 60);
+});
+check('Retiring before the minimum pension age: no lump sum or drawdown until 57, savings fund the gap', () => {
+  const args = couple({ currentAge: 45, retirementAge: 52, pensionPot: 300000, ssIsaBalance: 300000 }, null);
+  const rows = projectJoint(args);
+  const at = age => rows.find(r => r.person1Age === age);
+  for (let age = 52; age < 57; age++) {
+    assert.strictEqual(at(age).pensionWithdrawal, 0, `drawdown at ${age}`);
+    assert.strictEqual(at(age).p1LumpSum, 0, `lump sum at ${age}`);
+    assert.ok(at(age).isaWithdrawal > 0, `savings draw at ${age}`);
+    // No contributions after retiring: the pot only grows at the pension rate.
+    assert.ok(Math.abs(at(age + 1).p1Pension + at(age + 1).p1LumpSum - at(age).p1Pension * 1.06) <= 2 || age + 1 === 57, `growth at ${age}`);
+  }
+  assert.ok(at(57).p1LumpSum > 0, 'lump sum at 57');
+  assert.ok(at(57).pensionWithdrawal > 0, 'drawdown from 57');
+  // The 4%-rule amount is fixed in the year the pension opens and uprated from there.
+  near(at(58).pensionWithdrawal / at(57).pensionWithdrawal, 1.03, 0.001);
+});
+check('Retiring at or after the minimum pension age is unchanged: lump sum and drawdown start at retirement', () => {
+  const rows = projectJoint(couple({ currentAge: 45, retirementAge: 60, pensionPot: 300000 }, null));
+  const at = age => rows.find(r => r.person1Age === age);
+  assert.strictEqual(at(59).pensionWithdrawal, 0);
+  assert.ok(at(60).p1LumpSum > 0 && at(60).pensionWithdrawal > 0);
+});
+check('A DB pension cannot start before the minimum pension age', () => {
+  const p = person({ currentAge: 40, dbPensionAmount: 10000, dbPensionStartAge: 55, dbPensions: [{ id: 'x', amount: 5000, startAge: 50 }] });
+  assert.strictEqual(dbPensionOf(p).startAge, 57);
+  assert.deepStrictEqual(B().dbPensionsOf(p).map(s => s.startAge), [57, 57]);
+  assert.strictEqual(dbPensionOf(person({ currentAge: 54, dbPensionAmount: 10000, dbPensionStartAge: 55 })).startAge, 55);
+});
+check('householdAtRetirement counts no pension income before the minimum pension age', () => {
+  const early = couple({ currentAge: 45, retirementAge: 52, pensionPot: 300000 }, null);
+  assert.strictEqual(B().householdAtRetirement(early, projectJoint(early)).pensionIncome, 0);
+  const later = couple({ currentAge: 45, retirementAge: 58, pensionPot: 300000 }, null);
+  assert.ok(B().householdAtRetirement(later, projectJoint(later)).pensionIncome > 0);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -39,7 +39,7 @@ It answers three questions:
 A sophisticated, production-grade UK retirement calculator with exceptional design quality — premium financial services aesthetic, distinctive typography (explicitly not Inter/Roboto), meaningful colour coding, smooth animations, card-based layout.
 
 **Inputs required:**
-- **Personal** — current age (18–80), retirement age (50–75, must exceed current), life expectancy (75–110; the minimum is also at least one year after retirement age, and new plans default to the UK average, 81)
+- **Personal** — current age (18–80), retirement age (50–75, must exceed current; retiring before the minimum pension age is allowed, but the pension then waits until that age, §4.2), life expectancy (75–110; the minimum is also at least one year after retirement age, and new plans default to the UK average, 81)
 - **ISA** — current balance, monthly contribution, growth profile Poor 2% / Average 5% / Aggressive 8%
 - **Pension** — pot value, employee and employer monthly contributions, growth profile Poor 3% / Average 6% / Aggressive 9%, optional 25% tax-free lump sum
 - **Living costs** — annual expenses, monthly mortgage, years remaining, optional healthcare costs
@@ -133,12 +133,13 @@ The red banner appears when any of these trigger:
 - Combined Cash ISA + Stocks & Shares ISA + LISA contributions are above the £20,000 annual allowance (the projection counts only up to it — §4.1)
 - LISA contributions are above the £4,000 annual limit (the projection counts only up to it)
 - A person still contributing to a LISA will reach age 50 before retiring (LISA contributions stop at 50)
+- A person retires before their minimum pension age (55, or 57 for anyone who doesn't turn 55 before 2028; §4.2), so their pension can't be taken yet
 - A gap exists between retirement and State Pension age
 - A gap exists between retirement and a person's DB pension start age (only when that person has a DB pension)
 - Household income (after tax, in today's money) falls below the Retirement Living Standards minimum
 - Funds are projected to run out before the plan horizon
 
-Since v25 (intent 061) the banner is a status region headed "N things to check", and each line is a link that scrolls to the field concerned, highlights it and moves the cursor into it (household lines go to the headline or the Living Standard card). Each per-person warning also appears as an amber note directly under its field, linked to it for screen readers, and stays there when the banner is dismissed: annual allowance under Employer Contribution, State Pension and DB gaps under Retirement Age, the LISA limit and stop age under the LISA contribution, and the ISA allowance under each ISA contribution above zero.
+Since v25 (intent 061) the banner is a status region headed "N things to check", and each line is a link that scrolls to the field concerned, highlights it and moves the cursor into it (household lines go to the headline or the Living Standard card). Each per-person warning also appears as an amber note directly under its field, linked to it for screen readers, and stays there when the banner is dismissed: annual allowance under Employer Contribution, minimum pension age, State Pension and DB gaps under Retirement Age, the LISA limit and stop age under the LISA contribution, and the ISA allowance under each ISA contribution above zero.
 
 The banner has a **×** close control. Dismissing it hides the whole banner — not individual warning lines — and persists across reloads on that device. It's tied to the exact set of warnings shown at the time: if any input change alters which warnings apply (a figure changes, a warning appears or disappears), the banner reappears automatically with the new set. This is separate from the *"This file contains your personal financial figures..."* warning in §3.7, which is shown every time regardless of prior dismissal — that one is a data-handling caution aimed at whoever currently has the Data panel open, not necessarily the person who saw it last time, so a persistent dismiss wouldn't be appropriate there the way it is for this planning-condition banner.
 
@@ -185,7 +186,7 @@ Each person has an optional **Defined Benefit (DB) Pension** section, separate f
 
 - **DB Pension (Annual)** — the yearly amount in today's money. Leave at £0 if you have none; the other two fields only appear once this is above £0.
 - **Scheme Name** — free text, shown in the assumptions panel.
-- **DB Pension Start Age** — 55–75, default 65.
+- **DB Pension Start Age** — the person's minimum pension age (55 or 57, §4.2) to 75, default 65. A saved start age below that minimum, including one in Advanced mode's extra schemes, is read as the minimum (intent 064).
 
 The amount's info tooltip states the key simplification at the point of entry: the tool raises the pension each year by the single household inflation assumption, like the State Pension, whereas real schemes differ (capped, CPI- or RPI-linked, fixed, or no increases). The same point is in "How we calculate this" (§3.10) as the permanent record.
 
@@ -245,7 +246,7 @@ On since intent 057: `account-config.js` points at the owner's Supabase project 
 - **More DB pensions and yearly increases** (intent 053) — each DB scheme, including the first, can follow the inflation assumption (default), CPI capped at a rate, RPI, a fixed rate or no increases; **+ Add another DB pension** adds schemes with name, amount and start age.
 - **Scenarios** (intent 046) — save the current inputs under a name (up to 10), rename, load (after a confirm; saved scenarios are kept) or delete. Tick up to three to compare with the current plan in a table (money lasts, pot at retirement, income after tax and Living Standard in today's money, money left at the end, lifetime tax) and a chart of total savings over time. Scenarios are saved with the plan and go through Export/Import.
 - **Pension, ISA or cash?** (intent 047) — an extra monthly amount (cost to you, £25–£2,000) for either person, put into a pension (grossed up 25% by basic-rate relief), a Stocks & Shares ISA or a Cash ISA (limited to the remaining allowance, noted when it bites) or other savings at the Cash ISA rate. A table compares income after tax, money lasts, money left and lifetime tax, with the best figure per column in bold — described as what the model calculates, not what to do.
-- **Bridge to State Pension** (intent 048) — for each person retiring before State Pension age: the bridge years, the total drawn from pensions and savings across the household bridge period (today's money), and a year-by-year table of spending, guaranteed income, earnings, pension drawn, tax, from savings and savings left.
+- **Bridge to State Pension** (intent 048) — for each person retiring before State Pension age: the bridge years (and, since intent 064, a line for anyone retiring before their minimum pension age, with the table covering those years too), the total drawn from pensions and savings across the household bridge period (today's money), and a year-by-year table of spending, guaranteed income, earnings, pension drawn, tax, from savings and savings left.
 - **Varied returns (Monte Carlo)** (intent 051) — **Run 1,000 simulations** reruns the plan with each year's growth varied (§4.9). Shows the share of runs where the money lasts to the plan end, the middle depletion year among runs that ran out, and a fan chart (10th–90th percentile band and the middle outcome) of total savings in today's money. A note appears if inputs change after a run.
 - **Report (PDF)** (intent 050) — opens a full-page, always-light report and the browser's print dialog ("Save as PDF"): summary, both charts, every input (with names, since the file is the user's), a year-by-year table and a methodology summary. Print CSS hides the app.
 
@@ -284,7 +285,11 @@ Each person's savings are modelled as up to four independent account types, each
 
 ### 4.2 At retirement
 
-Applied once, in the person's retirement year, in this order:
+**Minimum pension age (intent 064).** A workplace, personal or DB pension can't be taken before the normal minimum pension age: 55 today, rising to 57 on 6 April 2028 ([GOV.UK](https://www.gov.uk/government/publications/increasing-normal-minimum-pension-age/increasing-normal-minimum-pension-age)). People who turn 55 before then keep 55. The app holds age, not date of birth, so `pensionAccessAge(p)` is 55 if `CURRENT_YEAR + (55 − currentAge) < 2028`, otherwise 57; anyone turning 55 during 2028 gets 57, the conservative choice. `pensionStartAge(p) = max(retirementAge, pensionAccessAge(p))`.
+
+If a person retires before that age, pension contributions stop at retirement, the pot keeps growing at the pension growth rate, and the household's spending is funded from guaranteed income, earnings and savings (§4.3) until the pension opens. ISAs and other savings are not affected; the LISA keeps its own age-60 rule.
+
+Applied once, in the year the person's pension opens (`pensionStartAge`: retirement, or the minimum pension age if later), in this order:
 
 1. **Tax-free lump sum** (if selected): min(25% of the pension, the £268,275 Lump Sum Allowance) moves into the S&S ISA; any excess over the allowance stays in the pension and is taxed as income when drawn. The allowance is per person and is not uprated in future years. There is no one-off taxable payment at retirement. Source: [GOV.UK: Lump Sum Allowance](https://www.gov.uk/tax-on-your-private-pension/lump-sum-allowance).
 2. The **initial sustainable withdrawal** is fixed as `remainingPension × withdrawalRate` — taken from the larger remaining pot when the allowance caps the lump sum
@@ -301,7 +306,7 @@ Spending is funded in this order each year:
 
 1. **Guaranteed income: State Pension + DB pension** — State Pension begins at each person's State Pension age; a DB pension begins at that person's DB start age. State Pension is inflation-uprated from today by the household rate; each DB scheme by its own indexation (household rate by default; §4.3 "Defined Benefit (DB) pension"). They are pooled into one figure; there is no ordering between them (both are non-depletable, already-promised income)
 1a. **Take-home pay** of a partner who is still working while the other has retired (couple mode, §4.5) — net pay, so not taxed again
-2. **Pension drawdown** — the sustainable amount above, capped at the remaining pot
+2. **Pension drawdown** — the sustainable amount above, capped at the remaining pot. It starts at `pensionStartAge` (§4.2), and `yearsRetired` in the formula above counts from that age
 3. **Income tax** — each person's pension draw + State Pension + DB pension, taxed against their own allowance; tax reduces net income, and the gap is funded from savings
 4. **Savings** — top up whatever gap remains, drawn in a **fixed priority order**: other savings first, then Cash ISA, then Stocks & Shares ISA, then the **LISA** — and the LISA is only drawable once the person turns **60** (no first-home exception is modelled; before 60 it is excluded from funding the gap entirely, though it keeps accruing contributions, bonus and growth). This order is shown in the app's Assumptions panel so it's never left implicit.
 
@@ -410,6 +415,7 @@ Every figure below lives in one object, `UK_REFERENCE`, in `index.html` (tagged 
 | LISA last contribution age | 50 (contributions stop at the 50th birthday) | 2026/27 | https://www.gov.uk/lifetime-isa |
 | LISA government bonus | 25% of contributions | 2026/27 | https://www.gov.uk/lifetime-isa |
 | LISA minimum access age | 60 (no first-home exception modelled) | — | https://www.gov.uk/lifetime-isa |
+| Normal minimum pension age | 55; 57 from 6 April 2028 for anyone who doesn't turn 55 before then (no protected pension age modelled) | Finance Act 2022 | https://www.gov.uk/government/publications/increasing-normal-minimum-pension-age/increasing-normal-minimum-pension-age |
 | Retirement Living Standards, one-person | Min £13,900 / Mod £32,700 / Comf £45,400 | 2026 (Pensions UK, formerly the PLSA); after tax, excluding housing costs, outside London | https://www.retirementlivingstandards.org.uk/details |
 | Retirement Living Standards, two-person | Min £22,500 / Mod £45,400 / Comf £62,700 | 2026 (Pensions UK, formerly the PLSA); after tax, excluding housing costs, outside London | https://www.retirementlivingstandards.org.uk/details |
 | RPI–CPI wedge for RPI-linked DB schemes (Advanced) | +1 percentage point over the inflation input until 2030, then 0 (RPI aligned with CPIH from February 2030) | Modelling assumption from the published reform | https://www.gov.uk/government/consultations/a-response-to-the-consultation-on-the-reform-to-retail-prices-index-rpi-methodology |
@@ -425,7 +431,7 @@ The Retirement Living Standards are the cost of each lifestyle; meeting them nee
 
 ```javascript
 per person i:
-  pensionIncome_i = pensionPot_i at own retirement row × withdrawalRate        // taxable
+  pensionIncome_i = pensionPot_i at own retirement row × withdrawalRate        // taxable; 0 if below the minimum pension age in bothYear (intent 064)
   savingsIncome_i = (ISAs_i + otherSavings_i) at own retirement row × withdrawalRate   // tax-free (037 addendum)
   sp_i, db_i      = the projection's own p{i}StatePension / p{i}DbPension for bothYear (nominal)
   tax_i           = incomeTaxFor(pensionIncome_i + sp_i + db_i, thresholds(bothYear))
@@ -638,6 +644,13 @@ Headless (Playwright, desktop and phone widths, light and dark): chart hover too
 - The templates render in a browser with sample values (ink button, paper background, plain-text fallback link)
 - Manual, after deploy and after pasting both templates: request a link as a new address (Confirm signup) and as an existing one (Magic Link); each email shows the app's branding, its link starts with the app's address, and it signs in
 
+**Minimum pension age (intent 064):**
+- `pensionAccessAge` is 55 for anyone who turns 55 before 2028 (or already has) and 57 otherwise, including anyone turning 55 during 2028
+- retiring at 52 with a 57 access age: no pension drawdown and no lump sum at 52–56, savings fund those years, and the pot grows with no contributions; the lump sum and the first drawdown both come at 57, and the drawdown is uprated by inflation from 57
+- retiring at or after the access age is unchanged: lump sum and drawdown start at retirement (baseline fixture unchanged)
+- a DB start age below the access age (main or extra scheme) is read as the access age
+- `householdAtRetirement` counts no pension income for a person below the access age in `bothYear`
+
 **Life expectancy scale (intent 029):**
 - the slider runs 75–110; new and reset plans start at the `UK_REFERENCE` default (81)
 - with retirement age 74 the slider minimum is 75; raising retirement age to 75 lifts a life expectancy of 75 to 76
@@ -718,3 +731,4 @@ The feedback Worker (§3.12) is hosted separately, on Cloudflare. It redeploys a
 16. **The MCP server runs within Cloudflare's free CPU limit** (10 ms per request). A large couple plan's `what_matters_most` call (about 8 ms) could occasionally exceed it; the Workers Paid plan removes the risk (`tools/mcp/README.md`).
 17. **Shared origin.** The app is served from `aggallim.github.io`, so any other GitHub Pages site published under that account could read its local storage (the plan and, if signed in, the session). Moving to a custom domain (roadmap #24) removes this; until then, don't publish another Pages site under the same account (intent 060, F7).
 18. **Some privacy steps are still manual.** Accounts with no sign-in for 24 months are listed by `private.inactive_accounts`, but warning and deleting them is done by hand, because no warning email is automated yet. Feedback erasure is done by the owner following `docs/privacy/DATA_REQUESTS.md`. Account deletion, unsubscribing, the invite gate and the 7-day clean-up of unconfirmed sign-ups are automatic since intent 063.
+19. **Minimum pension age is approximate.** It's set from current age, not date of birth, so anyone turning 55 during 2028 is given 57. Protected pension ages (which can keep 55 or 56 after 2028), ill-health early retirement and any rise beyond 57 (the government's aim of about 10 years below State Pension age isn't law) aren't modelled (intent 064).
