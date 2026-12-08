@@ -143,7 +143,7 @@ Both names are editable — tap the name to rename.
 - **Wealth Projection** — stacked pension and ISA balances by calendar year, with mortgage debt shown below the zero line. Dashed reference lines mark each retirement and the mortgage-free year. Hovering any point also shows a "Total (today's money)" row, netting in mortgage debt as-is alongside the per-series nominal figures.
 - **Retirement Income vs Expenses** — income split by source (pension drawdown, ISA, State Pension, and — only when someone has one — DB pension as its own pink series, never merged into the State Pension bar) against the dashed target-expenses line, with each year's estimated **Income Tax** shown as a grey bar below the zero line so the bars visibly net down. Where the bars above the line, less the tax below it, fall short of the target line, the plan is under-funded in that year. Hovering any point also shows a "Total after tax (today's money)" row: the income sources minus the tax, excluding the target-expenses reference line (it's a spending target, not income). Under the chart, one line gives the **estimated Income Tax over retirement** (first retirement to the plan horizon), its "≈ £X in today's money" equivalent — each year's tax deflated from its own year and summed, not the total deflated once — and a "2026/27 tax year" label. A neutral blue **Tax notes** panel under that line lists plain facts about the plan's tax (§3.10); it is hidden when there are none.
 - **Living Standard gauge** — positions household income after tax, **in today's money**, against the Retirement Living Standards bands (Pensions UK), which are themselves today's-money figures (intent 037). The big figure is the today's-money income; the line under it gives the same income in the pounds of that year. The sub-line reads "Pension £X · Savings £S · State £Y · DB £W · Tax −£Z" in that year's pounds (each entry appears only when non-zero), which adds up to the future-£ figure. The Living Standard level on the summary card, the results bar and the "below minimum" warning all use the same today's-money comparison.
-- **Sustainable income** (Income card, results bar, gauge) is the first year everyone is retired: the withdrawal rate applied to each person's pension pot at their own retirement (taxed) and to their ISAs and other savings (tax-free), plus State Pension and DB pensions already being paid in that year (the projection's own figures for that year), minus Income Tax (§4.8).
+- **Sustainable income** (Income card, results bar, gauge) is the first year everyone is retired: the withdrawal rate applied to each person's pension pot when it opens (taxed) and to their ISAs and other savings at their own retirement (tax-free), each raised with inflation to that year's pounds (intent 067), plus State Pension and DB pensions already being paid in that year (the projection's own figures for that year), minus Income Tax (§4.8).
 
 ### 3.5 Warnings
 
@@ -330,6 +330,17 @@ Spending is funded in this order each year:
 4. **Savings** — top up whatever gap remains, drawn in a **fixed priority order**: other savings first, then Cash ISA, then Stocks & Shares ISA, then the **LISA** — and the LISA is only drawable once the person turns **60** (no first-home exception is modelled; before 60 it is excluded from funding the gap entirely, though it keeps accruing contributions, bonus and growth). This order is shown in the app's Assumptions panel so it's never left implicit.
 5. **Pension, as a last resort (intent 065)** — if savings can't cover the gap, more is taken from the pension of anyone whose pension is open (retired and at or above the minimum pension age, §4.2), split by what is left in each pot after the 4%-rule draw. The extra is taxable, so it is grossed up at that person's rate until the amount after tax covers their share (`e = share + tax(t + e) − tax(t)`, iterated). It adds to that year's pension withdrawal and tax and is shown as `extraPensionWithdrawal`. The 4%-rule draw itself is unchanged.
 6. **Unpaid** — anything still left is recorded as `unfundedSpending` rather than dropped. This happens when savings are empty and no pension can be reached (below the minimum pension age, or a pot already empty). Both new row fields appear only when used.
+7. **Surplus, reinvested (intent 067)** — when guaranteed income and the pension draw, after tax, are more than spending, the excess is invested rather than lost. A still-working partner's pay is used before the pension (step 1a), so any pay that isn't needed stays unsaved (§7 #2) and isn't counted:
+
+   ```javascript
+   payUsed = min(workIncome, max(0, targetExpenses − guaranteed))
+   surplus = max(0, guaranteed + payUsed + pensionDraw − tax − targetExpenses)
+   share_i = surplus × own_i / Σ own,   own_i = max(0, sp_i + db_i + penDraw_i − tax_i)
+   ```
+
+   Each person's share goes into their S&S ISA up to the ISA allowance left that year (£20,000, less their own ISA contributions if still working, less any inheritance already added), and the rest into a **General investments** pot (`id: '__gia'`) in their other savings. That pot grows at the person's S&S ISA rate, takes the growth (not cash) Monte Carlo shock, is drawn with other savings (first tier) and its growth isn't taxed (§7 #1). The surplus is added at the start of the year, like the lump sum, so it is in that row's balances and grows for the year. Rows carry `surplusReinvested` only when it is used. The 4%-rule draw and its tax are unchanged: before 067 the excess simply vanished, which understated what was left and could bring the "runs out" year forward.
+
+**Inheritance (intent 067).** An expected inheritance is added at the start of the year the person reaches `inheritanceAge`: into their S&S ISA up to the ISA allowance left that year, the rest into General investments. Before 067 the whole amount went into the ISA, whatever the allowance.
 
 In joint mode, each tier is drawn **proportionally** across every retired person's balance of that account type before moving to the next tier — the same proportional mechanic the tool has always used for ISA withdrawals, now applied tier-by-tier instead of once. Balances that remain after withdrawals continue to grow at the person's chosen rate.
 
@@ -452,8 +463,9 @@ The Retirement Living Standards are the cost of each lifestyle; meeting them nee
 
 ```javascript
 per person i:
-  pensionIncome_i = pensionPot_i at own retirement row × withdrawalRate        // taxable; 0 if below the minimum pension age in bothYear (intent 064)
-  savingsIncome_i = (ISAs_i + otherSavings_i) at own retirement row × withdrawalRate   // tax-free (037 addendum)
+  up(y)           = (1 + inflation)^(bothYear − y)                          // to bothYear pounds (intent 067)
+  pensionIncome_i = pensionPot_i at own pensionStartAge row × withdrawalRate × up(that year)   // taxable; 0 if below the minimum pension age in bothYear (intent 064)
+  savingsIncome_i = (ISAs_i + otherSavings_i) at own retirement row × withdrawalRate × up(that year)   // tax-free (037 addendum)
   sp_i, db_i      = the projection's own p{i}StatePension / p{i}DbPension for bothYear (nominal)
   tax_i           = incomeTaxFor(pensionIncome_i + sp_i + db_i, thresholds(bothYear))
 annualIncome      = Σ round(components) − round(Σ tax)                      // future £ of bothYear
@@ -462,6 +474,8 @@ livingStandard    = livingStandardLevel(incomeToday, isCouple)              // v
 ```
 
 Intent 037 fixed two problems that only showed once the comparison was like-for-like: State Pension and DB pension used to be today's-money input amounts added to a future-£ pension figure, and "sustainable income" ignored ISAs and other savings (including the tax-free lump sum the model moves into the Stocks & Shares ISA). The projection engine itself is unchanged by both fixes.
+
+Intent 067 raised each person's pension and savings income with inflation from the year it starts to `bothYear`, as the engine raises the draw. Before, whoever retired first had their income counted in their own retirement year's pounds but labelled and taxed as `bothYear` pounds, so it looked smaller than the engine's actual draw. The pension part also now reads the pot at `pensionStartAge` (after any lump sum) instead of at retirement, which only differs for someone retiring before the minimum pension age.
 
 ### 4.9 Monte Carlo (Advanced)
 
@@ -723,6 +737,14 @@ Headless (Playwright, desktop and phone widths, light and dark): chart hover too
 - no horizontal scroll at 320px on any tab; no console errors
 - engine tests and the regression baseline unchanged (no engine change)
 
+**Surplus and inheritance (intent 067)** — `tests/test-engine.js`:
+- a retired person drawing £40,000 with £10,000 spending and 0% growth: tax £5,486, `surplusReinvested` £24,514, of which £20,000 into the S&S ISA and £4,514 into General investments; both carry into the next row
+- spending at least the after-tax income gives no surplus and no `surplusReinvested` field
+- a still-working partner's pay that covers all the spending makes the whole after-tax pension draw the surplus, and none of the pay
+- a £50,000 inheritance with £12,000 of the year's ISA allowance already used: £8,000 into the ISA, £42,000 into General investments
+- headline pension and savings income for an earlier retiree are raised with inflation to `bothYear`
+- the individual-mode regression baseline is unchanged (it never has a surplus); the two `findSupportableDelta` failing scenarios now use £4,000 of spending, since at £3,000 (below the 4% draw) they only failed because the surplus was lost
+
 ### 5.5 PWA packaging
 
 Everything is inlined into one `index.html` (~1.07 MB, ~284 KB zipped after the 034 batch):
@@ -782,3 +804,5 @@ The feedback Worker (§3.12) is hosted separately, on Cloudflare. It redeploys a
 17. **Shared origin.** The app is served from `aggallim.github.io`, so any other GitHub Pages site published under that account could read its local storage (the plan and, if signed in, the session). Moving to a custom domain (roadmap #24) removes this; until then, don't publish another Pages site under the same account (intent 060, F7).
 18. **Some privacy steps are still manual.** Accounts with no sign-in for 24 months are listed by `private.inactive_accounts`, but warning and deleting them is done by hand, because no warning email is automated yet. Feedback erasure is done by the owner following `docs/privacy/DATA_REQUESTS.md`. Account deletion, unsubscribing, the invite gate and the 7-day clean-up of unconfirmed sign-ups are automatic since intent 063.
 19. **Minimum pension age is approximate.** It's set from current age, not date of birth, so anyone turning 55 during 2028 is given 57. Protected pension ages (which can keep 55 or 56 after 2028), ill-health early retirement and any rise beyond 57 (the government's aim of about 10 years below State Pension age isn't law) aren't modelled (intent 064).
+20. **No death event.** The plan runs to the longer life expectancy, and the shorter-lived person's State Pension, DB pension, withdrawals and tax carry on until then, as if both were alive. Survivor's pensions, the loss of one State Pension and the switch to single-person tax aren't modelled.
+21. **General investments are untaxed.** Surplus income and inheritance over the ISA allowance (§4.3) go into a General investments pot whose growth isn't taxed (no dividend or capital gains tax), and it isn't moved into ISAs in later years.

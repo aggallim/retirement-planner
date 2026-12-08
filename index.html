@@ -1101,7 +1101,7 @@ const importPlanFields = parsed => {
 // APP_VERSION must equal the suffix of CACHE in sw.js (tests/test-engine.js
 // checks this) — bump both together. It's passed to feedback.html so a
 // report can be matched to the build it came from.
-const APP_VERSION = 'v30';
+const APP_VERSION = 'v31';
 // feedback-config.js sets window.FEEDBACK_ENDPOINT (the feedback Worker's
 // URL). While it's empty, both "Send feedback" entry points stay hidden.
 // The app never sends plan data: feedback.html sends only what users type.
@@ -1113,6 +1113,15 @@ const FEEDBACK_HREF = typeof window !== 'undefined' && window.FEEDBACK_ENDPOINT 
 // the point that change shipped, so the sequence has intentional gaps
 // (v1, v2 never appear here — neither was user-facing).
 const USER_CHANGELOG = [{
+  version: 'v31',
+  date: '2026-12-08', // set to the actual merge date
+  title: 'Income you don’t spend is no longer lost',
+  items: [
+    'When your pension and State Pension bring in more than you spend after tax, the extra is now invested: into your Stocks & Shares ISA up to the £20,000 yearly allowance, and the rest into a new General investments pot shown with your other savings. Before, it disappeared, so plans with a big pension showed less money left than they should, and could show the money running out too early.',
+    'An inheritance now goes into your ISA only up to the allowance left that year; the rest goes into General investments.',
+    'The first-year income figures now show every part in the same year’s money. If one of you retires before the other, their pension and savings income used to be counted at the earlier year’s value.'
+  ]
+}, {
   version: 'v30',
   date: '2026-12-08', // set to the actual merge date
   title: 'A new layout: tabs instead of one long page',
@@ -3013,6 +3022,25 @@ function projectJoint({
   });
   const people = [init(person1)];
   if (person2) people.push(init(person2));
+  // Money that can't go into an ISA (intent 067): inheritance or surplus
+  // income over the £20,000 allowance. One pot per person, kept with their
+  // other savings, growing at their S&S ISA rate (and its Monte Carlo shock).
+  const addToGia = (p, amount) => {
+    if (amount <= 0) return;
+    let acc = p.other.find(a => a.id === '__gia');
+    if (!acc) {
+      acc = { id: '__gia', name: 'General investments', balance: 0, contribution: 0, growth: p.cfg.ssIsaGrowth, equity: true };
+      p.other.push(acc);
+    }
+    acc.balance += amount;
+  };
+  // Into the S&S ISA up to the allowance left this year, the rest outside it.
+  const invest = (x, amount) => {
+    const toIsa = Math.min(amount, x.isaRoom);
+    x.p.ssIsa += toIsa;
+    x.isaRoom -= toIsa;
+    addToGia(x.p, amount - toIsa);
+  };
   const maxYears = Math.max(...people.map(p => Math.max(100, p.cfg.lifeExpectancy) - p.cfg.currentAge));
   const firstRetYear = Math.min(...people.map(p => CURRENT_YEAR + (p.cfg.retirementAge - p.cfg.currentAge)));
   // Months of mortgage payments left at the start of the row year (intent
@@ -3081,7 +3109,10 @@ function projectJoint({
         p.initialWithdrawal = p.pension * (withdrawalRate / 100);
         p.appliedLump = true;
       }
-      if (age === p.cfg.inheritanceAge && p.cfg.inheritanceAmount > 0) p.ssIsa += p.cfg.inheritanceAmount;
+      // ISA allowance left this year after the person's own contributions
+      // (intent 067); inheritance and reinvested surplus share it.
+      const isaC = retired ? null : isaContributionsFor(p.cfg, age);
+      const isaRoom = Math.max(0, UK_REFERENCE.isa.allowance - (isaC ? 12 * (isaC.cash + isaC.ss + isaC.lisa) : 0));
       // DB pensions start at their own ages. Each is uprated from today by
       // its own indexation (intent 053); the default follows the household
       // inflation rate, exactly like State Pension (intent/025 decision 3).
@@ -3098,8 +3129,14 @@ function projectJoint({
         dbPension,
         workIncome,
         lumpSum,
-        lumpSumExcess
+        lumpSumExcess,
+        isaRoom
       };
+    });
+    // Inheritance (intent 067): into the S&S ISA up to the allowance left
+    // this year, the rest into General investments.
+    pp.forEach(x => {
+      if (x.age === x.p.cfg.inheritanceAge && x.p.cfg.inheritanceAmount > 0) invest(x, x.p.cfg.inheritanceAmount);
     });
     // Spending phases scale annual expenses only (not healthcare or the
     // mortgage); one-off costs are added in their year (intent 049). Both
@@ -3209,6 +3246,18 @@ function projectJoint({
     // pension or LISA not yet open). It is recorded, not dropped (intent 065).
     const unfundedSpending = gap;
 
+    // Surplus (intent 067): guaranteed income and the pension draw left
+    // after tax and spending is reinvested, not lost. Spending is paid by
+    // guaranteed income, then pay, then the pension, so a still-working
+    // partner's pay that isn't needed stays unsaved (§7) and isn't counted.
+    const payUsed = Math.min(totalWork, Math.max(0, targetExpenses - totalGuaranteed));
+    const surplus = Math.max(0, totalGuaranteed + payUsed + totalPenW - totalTax - targetExpenses);
+    if (surplus > 0) {
+      const own = pp.map((x, i) => Math.max(0, x.statePension + x.dbPension + penDraws[i] - taxes[i]));
+      const ownTotal = own.reduce((s, v) => s + v, 0);
+      if (ownTotal > 0) pp.forEach((x, i) => invest(x, surplus * own[i] / ownTotal));
+    }
+
     const otherSavingsOf = pi => pp[pi].p.other.reduce((s, a) => s + a.balance, 0);
     const mortgageOwed = mortgageBalance(mortgagePayment, mortgageMonths, mortgageRate);
     const row = {
@@ -3266,6 +3315,7 @@ function projectJoint({
     // keep the same row shape.
     if (extraPenW >= 0.5) row.extraPensionWithdrawal = Math.round(extraPenW);
     if (unfundedSpending >= 0.5) row.unfundedSpending = Math.round(unfundedSpending);
+    if (surplus >= 0.5) row.surplusReinvested = Math.round(surplus);
     if (prop) {
       row.homeValue = Math.round(homeValue);
       if (downsizeRelease > 0) row.downsizeRelease = Math.round(downsizeRelease);
@@ -3298,7 +3348,7 @@ function projectJoint({
         for (let m = 0; m < 12; m++) x.p.ssIsa = x.p.ssIsa * (1 + mSs) + isaC.ss;
         for (let m = 0; m < 12; m++) x.p.lisa = x.p.lisa * (1 + mLisa) + isaC.lisa * (1 + UK_REFERENCE.lisa.bonusRate);
         x.p.other.forEach(acc => {
-          const mG = monthly(acc.growth, cShock);
+          const mG = monthly(acc.growth, acc.equity ? gShock : cShock);
           for (let m = 0; m < 12; m++) acc.balance = acc.balance * (1 + mG) + acc.contribution;
         });
         const cm = Math.min(x.p.cfg.pensionContribution + x.p.cfg.employerContribution, cap / 12);
@@ -3310,7 +3360,7 @@ function projectJoint({
         x.p.ssIsa *= grow(x.p.cfg.ssIsaGrowth, gShock);
         x.p.lisa *= grow(x.p.cfg.lisaGrowth, gShock);
         x.p.other.forEach(acc => {
-          acc.balance *= grow(acc.growth, cShock);
+          acc.balance *= grow(acc.growth, acc.equity ? gShock : cShock);
         });
       }
     });
@@ -3499,10 +3549,17 @@ function householdAtRetirement(args, projections) {
     // No pension income yet if this person is below the minimum pension age
     // in that year (intent 064), the same way a later State Pension isn't counted.
     const canDraw = p.currentAge + (bothYear - CURRENT_YEAR) >= pensionAccessAge(p);
-    const pensionIncome = retRow && canDraw ? retRow[`${k}Pension`] * (args.withdrawalRate / 100) : 0;
+    // Each first-year amount is raised with inflation from the year it starts
+    // to bothYear, as the engine raises the draw, so every part is in
+    // bothYear pounds (intent 067). The pension starts at pensionStartAge,
+    // after any lump sum.
+    const upr = fromYear => Math.pow(1 + args.inflationRate / 100, Math.max(0, bothYear - fromYear));
+    const startAge = pensionStartAge(p);
+    const startRow = projections.find(r => r[i === 0 ? 'person1Age' : 'person2Age'] === startAge);
+    const pensionIncome = startRow && canDraw ? startRow[`${k}Pension`] * (args.withdrawalRate / 100) * upr(startRow.year) : 0;
     // The withdrawal rate applies to ISA and other savings too (intent 037
     // addendum); those draws are tax-free.
-    const savingsIncome = retRow ? (retRow[`${k}Isa`] + retRow[`${k}OtherSavings`]) * (args.withdrawalRate / 100) : 0;
+    const savingsIncome = retRow ? (retRow[`${k}Isa`] + retRow[`${k}OtherSavings`]) * (args.withdrawalRate / 100) * upr(retRow.year) : 0;
     const sp = row[`${k}StatePension`] || 0;
     const db = row[`${k}DbPension`] || 0;
     return {
@@ -3850,7 +3907,7 @@ function buildShareMarkdown({ plan, engineArgs, summary, advanced, version }) {
   L.push('## How the model works (summary)', '');
   L.push('- Growth compounds monthly at fixed rates; contributions stop at each person\'s retirement. Pension contributions are capped at the £60,000 annual allowance; ISA contributions at the £20,000 allowance (LISA £4,000, with a 25% bonus).');
   L.push('- At retirement, an optional tax-free lump sum (25%, up to £268,275) moves into the Stocks & Shares ISA. Pension withdrawals follow the 4% rule style: a fixed first-year amount raised with inflation.');
-  L.push('- Spending is paid from State Pension and DB pensions first, then pension withdrawals, then savings in this order: other savings, Cash ISA, Stocks & Shares ISA, Lifetime ISA (from 60).');
+  L.push('- Spending is paid from State Pension and DB pensions first, then pension withdrawals, then savings in this order: other savings, Cash ISA, Stocks & Shares ISA, Lifetime ISA (from 60). Income left after tax and spending is reinvested: into the Stocks & Shares ISA up to the £20,000 allowance, the rest into a General investments pot counted with other savings. An inheritance goes in the same way.');
   L.push(`- Income Tax uses ${UK_REFERENCE.incomeTax.region} rates for ${UK_REFERENCE.taxYear}, per person, with thresholds frozen until 2030/31 and then raised with inflation.`);
   L.push('- Not modelled: investment volatility (except an optional simulation), Scottish tax rates, care costs beyond the healthcare input, and inheritance tax.', '');
   L.push('## Questions you could ask', '');
@@ -4003,7 +4060,7 @@ const ReportView = memo(function ReportView({ engineArgs, summary, isCouple, onC
         React.createElement("ul", { className: "text-sm text-slate-700 space-y-1 list-disc pl-5" },
           React.createElement("li", null, "Growth compounds monthly at fixed rates until each person retires; contributions stop at retirement. Pension contributions are capped at the £60,000 annual allowance and ISA contributions at the £20,000 allowance (LISA £4,000, with a 25% bonus)."),
           React.createElement("li", null, `At retirement, an optional tax-free lump sum (25%, up to ${fc(UK_REFERENCE.lumpSumAllowance.amount)}) moves into the Stocks & Shares ISA. Pension withdrawals start at the withdrawal rate and rise with inflation.`),
-          React.createElement("li", null, "Spending is paid from State Pension and DB pensions first, then pension withdrawals, then savings: other savings, Cash ISA, Stocks & Shares ISA, then the Lifetime ISA from 60."),
+          React.createElement("li", null, "Spending is paid from State Pension and DB pensions first, then pension withdrawals, then savings: other savings, Cash ISA, Stocks & Shares ISA, then the Lifetime ISA from 60. Income left after tax and spending is reinvested in the Stocks & Shares ISA up to the £20,000 allowance, and the rest in General investments (counted with other savings)."),
           React.createElement("li", null, `Income Tax uses ${UK_REFERENCE.incomeTax.region} rates for ${UK_REFERENCE.taxYear} for each person, with thresholds frozen until ${UK_REFERENCE.incomeTax.freezeLastTaxYear} and then raised with inflation.`),
           React.createElement("li", null, `Living Standard: ${UK_REFERENCE.plsa.label}, ${UK_REFERENCE.plsa.basis}, compared in today's money.`))),
       React.createElement("p", { className: "text-xs text-slate-500" }, APP_URL)));
@@ -5813,13 +5870,13 @@ function RetirementCalculator() {
     className: "font-bold text-slate-900 mb-1"
   }, "Joint planning model"), /*#__PURE__*/React.createElement("p", null, "Each person’s pension and ISA grow and are drawn independently using their own ages and retirement dates. Shared living costs and the mortgage are treated as one joint liability funded from combined pots once the first person retires. If one of you is still working then, the take-home pay you enter for that person pays for spending first (after any State Pension or DB pension), rising with inflation; pay above your spending isn't saved. With no take-home pay entered, household costs are drawn from savings from the first retirement onward — a deliberately cautious assumption.")), React.createElement("div", null, React.createElement("h3", {
     className: "font-bold text-slate-900 mb-1"
-  }, "Sustainable income and the Living Standard"), React.createElement("p", null, "Sustainable income is worked out for the first year everyone is retired: your withdrawal rate applied to each pension pot (taxed) and to ISAs and other savings (tax-free), plus any State Pension and DB pension already being paid that year, minus Income Tax. The Pensions UK bands are in today's money, so this income is converted to today's money at your inflation rate before it's compared with them.")), React.createElement("div", null, React.createElement("h3", {
+  }, "Sustainable income and the Living Standard"), React.createElement("p", null, "Sustainable income is worked out for the first year everyone is retired: your withdrawal rate applied to each pension pot (taxed) and to ISAs and other savings (tax-free), plus any State Pension and DB pension already being paid that year, minus Income Tax. Each part is shown in that year's pounds, so the income of whoever retired first is raised with inflation to that year. The Pensions UK bands are in today's money, so this income is converted to today's money at your inflation rate before it's compared with them.")), React.createElement("div", null, React.createElement("h3", {
     className: "font-bold text-slate-900 mb-1"
   }, "Mortgage"), React.createElement("p", null, "Your monthly payment and years left set when the mortgage ends. The amount still owed, shown on the Wealth Projection chart, is the value of the remaining payments at your mortgage interest rate, as for a repayment mortgage. Interest-only mortgages and rate changes aren't modelled.")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h3", {
     className: "font-bold text-slate-900 mb-1"
   }, "Investment growth"), /*#__PURE__*/React.createElement("p", null, "Growth rates are illustrative. Actual returns vary with markets and fees.")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h3", {
     className: "font-bold text-slate-900 mb-1"
-  }, "Safe withdrawal rate (4% rule)"), /*#__PURE__*/React.createElement("p", null, "Each person withdraws their chosen rate of their pension pot in their first year of retirement, then increases it with inflation. Any remaining spending gap is drawn from other savings first, then Cash ISA, then Stocks & Shares ISA, then the LISA (from age 60). The rate applies to the amount taken out of the pension before Income Tax.")),
+  }, "Safe withdrawal rate (4% rule)"), /*#__PURE__*/React.createElement("p", null, "Each person withdraws their chosen rate of their pension pot in their first year of retirement, then increases it with inflation. Any remaining spending gap is drawn from other savings first, then Cash ISA, then Stocks & Shares ISA, then the LISA (from age 60). If your income after tax is more than you spend, the extra is invested: in your Stocks & Shares ISA up to the £20,000 yearly allowance, and the rest in a General investments pot shown with your other savings. An inheritance is added the same way. The rate applies to the amount taken out of the pension before Income Tax.")),
   React.createElement("div", null, React.createElement("h3", { className: "font-bold text-slate-900 mb-1" }, "Income Tax"),
     React.createElement("p", null,
       `Income Tax is worked out for each person separately, every year, on their pension withdrawals plus their State Pension and any Defined Benefit (DB) pension, using ${UK_REFERENCE.incomeTax.region} rates for ${UK_REFERENCE.taxYear}: a tax-free Personal Allowance of ${formatCurrency(UK_REFERENCE.incomeTax.personalAllowance)}, ${Math.round(UK_REFERENCE.incomeTax.basicRate * 100)}% on income up to ${formatCurrency(UK_REFERENCE.incomeTax.higherRateThreshold)}, ${Math.round(UK_REFERENCE.incomeTax.higherRate * 100)}% above that, and ${Math.round(UK_REFERENCE.incomeTax.additionalRate * 100)}% above ${formatCurrency(UK_REFERENCE.incomeTax.additionalRateThreshold)}. The Personal Allowance goes down by £1 for every £2 of income above ${formatCurrency(UK_REFERENCE.incomeTax.taperThreshold)}. Money taken from ISAs, the LISA and other savings, and the tax-free lump sum, is not taxed. Tax is taken off your income, and any shortfall against your spending is covered from your savings in the usual order. Each person uses their own Personal Allowance.`,

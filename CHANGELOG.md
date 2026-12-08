@@ -9,6 +9,32 @@ This file is the complete change history — both what shipped and, for a
 non-trivial calculation change, why — in one place.
 
 
+## 2026-12-08 — Surplus income reinvested; inheritance within the ISA allowance (067)
+
+- Implements `intent/067-surplus-and-inheritance.md`, from an independent
+  review of a plan's "Share with your AI assistant" export.
+- **Surplus reinvested.** The 4%-rule pension draw is fixed whatever the
+  household spends, so when guaranteed income plus that draw, after tax,
+  was more than spending, the excess vanished. Plans with a large pension
+  understated what was left and could show the money running out too
+  early. Now each person's share goes into their S&S ISA up to the £20,000
+  allowance left that year, and the rest into a new General investments
+  pot in their other savings (S&S ISA growth rate, growth Monte Carlo
+  shock). Rows gain `surplusReinvested` when used. A still-working
+  partner's unneeded pay stays unsaved, as before.
+- **Inheritance.** Now added to the S&S ISA only up to the allowance left
+  that year; the rest goes into General investments. Before, the whole
+  amount went into the ISA.
+- **Headline income in one year's pounds.** An earlier retiree's first-year
+  pension and savings income is now raised with inflation to the year
+  everyone is retired, and the pension part reads the pot when it opens.
+- **Docs.** §7 now lists the lack of a death event (the shorter-lived
+  person's income and tax run to the plan end) and untaxed General
+  investments growth.
+- The individual-mode regression baseline is unchanged. Two
+  `findSupportableDelta` test scenarios had spending below the 4% draw and
+  only failed because of the lost surplus; their spending is now £4,000.
+
 ## 2026-12-08 — Tabbed layout with folding cards and live results (066)
 
 - Implements `intent/066-tabbed-layout.md`, from mobile feedback that the
