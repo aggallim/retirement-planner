@@ -1099,7 +1099,7 @@ const importPlanFields = parsed => {
 // APP_VERSION must equal the suffix of CACHE in sw.js (tests/test-engine.js
 // checks this) — bump both together. It's passed to feedback.html so a
 // report can be matched to the build it came from.
-const APP_VERSION = 'v28';
+const APP_VERSION = 'v29';
 // feedback-config.js sets window.FEEDBACK_ENDPOINT (the feedback Worker's
 // URL). While it's empty, both "Send feedback" entry points stay hidden.
 // The app never sends plan data: feedback.html sends only what users type.
@@ -1111,6 +1111,15 @@ const FEEDBACK_HREF = typeof window !== 'undefined' && window.FEEDBACK_ENDPOINT 
 // the point that change shipped, so the sequence has intentional gaps
 // (v1, v2 never appear here — neither was user-facing).
 const USER_CHANGELOG = [{
+  version: 'v29',
+  date: '2026-12-08', // set to the actual merge date
+  title: 'Spending your plan can’t pay for now counts',
+  items: [
+    'When your savings run out, the plan now takes more from your pension (if you can take it yet) to cover spending, with the extra Income Tax included.',
+    'If spending still can’t be paid, for example because your pension can’t be taken until 57, that year now counts as your money running out. Before, it was quietly left out, so some plans showed as on track when they weren’t.',
+    'The State Pension bridge table has a new Unpaid column.'
+  ]
+}, {
   version: 'v28',
   date: '2026-12-08', // set to the actual merge date
   title: 'Pensions now start no earlier than the minimum pension age',
@@ -3098,7 +3107,7 @@ function projectJoint({
     const th = taxThresholdsFor(year, inflationRate);
     const taxableIncomes = pp.map((x, i) => penDraws[i] + x.statePension + x.dbPension);
     const taxes = taxableIncomes.map(t => incomeTaxFor(t, th));
-    const totalTax = taxes.reduce((s, t) => s + t, 0);
+    let totalTax = taxes.reduce((s, t) => s + t, 0);
     let gap = Math.max(0, targetExpenses - (totalGuaranteed + totalWork + totalPenW - totalTax));
 
     // Fixed drawdown priority: other savings -> Cash ISA -> S&S ISA -> LISA
@@ -3137,6 +3146,44 @@ function projectJoint({
     }));
     const lisaResult = drawFromTier(lisaInstances, gap);
     gap = Math.max(0, gap - lisaResult.drawn);
+
+    // Last tier (intent 065): once savings can't cover it, take more from
+    // the pension of anyone whose pension is open, split by what is left in
+    // each pot. The extra is taxable, so it is grossed up until the amount
+    // after tax covers that person's share: e = share + tax(t + e) − tax(t).
+    // Marginal rates are below 100%, so this settles in a few rounds.
+    const extraInstances = pp.map((x, pi) => ({
+      pi,
+      balance: x.pensionOpen ? Math.max(0, x.p.pension - penDraws[pi]) : 0
+    }));
+    const extraTotal = extraInstances.reduce((s, inst) => s + inst.balance, 0);
+    let extraPenW = 0;
+    if (gap > 0 && extraTotal > 0) {
+      extraInstances.forEach(inst => {
+        if (inst.balance <= 0) return;
+        const share = gap * (inst.balance / extraTotal);
+        const t = taxableIncomes[inst.pi];
+        const base = taxes[inst.pi];
+        let e = share;
+        for (let k = 0; k < 30; k++) {
+          const next = Math.min(inst.balance, share + incomeTaxFor(t + e, th) - base);
+          if (Math.abs(next - e) < 0.01) { e = next; break; }
+          e = next;
+        }
+        const tax = incomeTaxFor(t + e, th);
+        const net = e - (tax - base);
+        penDraws[inst.pi] += e;
+        taxableIncomes[inst.pi] = t + e;
+        taxes[inst.pi] = tax;
+        extraPenW += e;
+        gap = Math.max(0, gap - net);
+      });
+      totalPenW += extraPenW;
+      totalTax = taxes.reduce((s, t) => s + t, 0);
+    }
+    // Whatever is still unpaid can't be reached this year (savings empty,
+    // pension or LISA not yet open). It is recorded, not dropped (intent 065).
+    const unfundedSpending = gap;
 
     const otherSavingsOf = pi => pp[pi].p.other.reduce((s, a) => s + a.balance, 0);
     const mortgageOwed = mortgageBalance(mortgagePayment, mortgageMonths, mortgageRate);
@@ -3191,6 +3238,10 @@ function projectJoint({
       row.p2WorkIncome = pp[1] ? Math.round(pp[1].workIncome) : 0;
     }
     if (oneOffSpending > 0) row.oneOffSpending = Math.round(oneOffSpending);
+    // Intent 065: only present when used, so plans that never need them
+    // keep the same row shape.
+    if (extraPenW >= 0.5) row.extraPensionWithdrawal = Math.round(extraPenW);
+    if (unfundedSpending >= 0.5) row.unfundedSpending = Math.round(unfundedSpending);
     if (prop) {
       row.homeValue = Math.round(homeValue);
       if (downsizeRelease > 0) row.downsizeRelease = Math.round(downsizeRelease);
@@ -3248,10 +3299,18 @@ function projectJoint({
 // memo already uses (spec/done/011-can-i-retire-headline.md) — extracted
 // so the supportable-age search below can reuse it without duplicating
 // the rule.
+// A year counts as "run out" when total savings fall below £1,000, or when
+// more than £1,000 of that year's spending couldn't be paid from anything
+// that can be reached (intent 065: for example a pension still below the
+// minimum pension age). Shared by every depletion check.
+const RUN_OUT_THRESHOLD = 1000;
+function rowRunsOut(r) {
+  return r.totalPension + r.totalIsa + r.totalOtherSavings < RUN_OUT_THRESHOLD || (r.unfundedSpending || 0) > RUN_OUT_THRESHOLD;
+}
 function planSucceeds(projections, firstRet, planEnd) {
   for (const r of projections) {
     if (r.year < firstRet) continue;
-    if (r.totalPension + r.totalIsa + r.totalOtherSavings < 1000) {
+    if (rowRunsOut(r)) {
       return r.year > planEnd;
     }
   }
@@ -3464,7 +3523,7 @@ function planSummary(args, projections) {
   let depleted = null;
   for (const r of rows) {
     if (r.year < firstRet) continue;
-    if (r.totalPension + r.totalIsa + r.totalOtherSavings < 1000) {
+    if (rowRunsOut(r)) {
       depleted = r.year;
       break;
     }
@@ -3592,7 +3651,7 @@ function runMonteCarlo(args, opts) {
     rows.forEach((r, y) => {
       const total = r.totalPension + r.totalIsa + r.totalOtherSavings;
       totalsByYear[y].push(deflate(total, r.year, args.inflationRate));
-      if (depleted === null && r.year >= base.firstRet && total < 1000) depleted = r.year;
+      if (depleted === null && r.year >= base.firstRet && rowRunsOut(r)) depleted = r.year;
     });
     if (depleted !== null && depleted <= base.planEnd) depletions.push(depleted);
   }
@@ -4061,11 +4120,11 @@ const BridgeBody = memo(function BridgeBody({ engineArgs, projections, inflation
     React.createElement("p", { className: "text-sm text-slate-700" }, `Across ${start} to ${end}, about `, React.createElement("span", { className: "font-semibold text-slate-900" }, roundToday(drawnToday)), " (today's money) comes from pensions and savings."),
     React.createElement("div", { className: "overflow-x-auto" }, React.createElement("table", { className: "w-full text-xs" },
       React.createElement("thead", null, React.createElement("tr", { className: "text-left uppercase tracking-wide text-slate-500" },
-        ["Year", "Spending", "Guaranteed income", "Earnings", "Pension drawn", "Income Tax", "From savings", "Savings left"].map((h, i) => React.createElement("th", { key: h, className: `pb-2 pr-2 font-semibold ${i ? 'text-right' : ''}` }, h)))),
+        ["Year", "Spending", "Guaranteed income", "Earnings", "Pension drawn", "Income Tax", "From savings", "Unpaid", "Savings left"].map((h, i) => React.createElement("th", { key: h, className: `pb-2 pr-2 font-semibold ${i ? 'text-right' : ''}` }, h)))),
       React.createElement("tbody", null, rows.map(r => React.createElement("tr", { key: r.year, className: "border-t border-slate-100" },
         React.createElement("td", { className: "py-1.5 pr-2 font-semibold text-slate-800" }, r.year),
-        [r.targetExpenses, r.statePension + r.dbPension, r.workIncome || 0, r.pensionWithdrawal, r.incomeTax, r.isaWithdrawal + r.otherSavingsWithdrawal, r.totalPension + r.totalIsa + r.totalOtherSavings].map((v, i) => React.createElement("td", { key: i, className: "py-1.5 pr-2 text-right tabular text-slate-900" }, fc(v)))))))),
-    React.createElement("p", { className: "text-xs text-slate-500" }, "In the pounds of each year. Guaranteed income is State Pension plus any DB pension already being paid."));
+        [r.targetExpenses, r.statePension + r.dbPension, r.workIncome || 0, r.pensionWithdrawal, r.incomeTax, r.isaWithdrawal + r.otherSavingsWithdrawal, r.unfundedSpending || 0, r.totalPension + r.totalIsa + r.totalOtherSavings].map((v, i) => React.createElement("td", { key: i, className: "py-1.5 pr-2 text-right tabular text-slate-900" }, fc(v)))))))),
+    React.createElement("p", { className: "text-xs text-slate-500" }, "In the pounds of each year. Guaranteed income is State Pension plus any DB pension already being paid. Unpaid is spending that nothing could cover that year, for example while savings are empty and the pension can't be taken yet."));
 });
 // Monte Carlo (intent 051).
 const MonteCarloBody = memo(function MonteCarloBody({ engineArgs, isDark }) {
@@ -5283,7 +5342,7 @@ function RetirementCalculator() {
     let depleted = null;
     for (const r of projections) {
       if (r.year < firstRet) continue;
-      if (r.totalPension + r.totalIsa + r.totalOtherSavings < 1000) {
+      if (rowRunsOut(r)) {
         depleted = r.year;
         break;
       }
@@ -5343,9 +5402,14 @@ function RetirementCalculator() {
     if (isCouple) check(d.p2, d.p2.name, 'p2');
     const minBand = isCouple ? PLSA.couple.minimum : PLSA.single.minimum;
     if (incomeToday < minBand) w.push({ text: `Household income below minimum living standard (${formatCurrency(minBand)} a year in today's money)`, person: null, fields: [], target: 'living-standard' });
-    if (longevity.depleted && longevity.depleted <= longevity.planEnd) w.push({ text: `Funds projected to run out in ${longevity.depleted}, before plan end (${longevity.planEnd})`, person: null, fields: [], target: 'verdict' });
+    if (longevity.depleted && longevity.depleted <= longevity.planEnd) {
+      // Intent 065: say so when money is left but can't be reached yet.
+      const dr = projections.find(r => r.year === longevity.depleted);
+      const locked = dr && (dr.unfundedSpending || 0) > RUN_OUT_THRESHOLD && dr.totalPension + dr.totalIsa + dr.totalOtherSavings >= RUN_OUT_THRESHOLD;
+      w.push({ text: locked ? `Spending can't be paid in full from ${longevity.depleted}, before plan end (${longevity.planEnd}): the money left is in a pension or LISA that can't be taken yet` : `Funds projected to run out in ${longevity.depleted}, before plan end (${longevity.planEnd})`, person: null, fields: [], target: 'verdict' });
+    }
     return w;
-  }, [d.p1, d.p2, isCouple, incomeToday, longevity]);
+  }, [d.p1, d.p2, isCouple, incomeToday, longevity, projections]);
   // Order-sensitive is fine — warnings is built in a fixed, deterministic
   // order for a given input set, so two equal warning sets always produce
   // the same array (spec/done/008-dismissable-warning-banner.md). Dismissal

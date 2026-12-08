@@ -489,7 +489,9 @@ const SCENARIO_SUPPORTABLE_ALREADY_SUCCEEDS = {
 // Scenario K — solo, plan fails today but a later retirement age (within the
 // existing [max(50, currentAge+1), 75] slider bounds) fixes it. Low pension
 // growth (2%) relative to the fixed 4%-rule withdrawal is what makes the pot
-// eventually deplete; delaying retirement both shrinks the years remaining
+// eventually deplete. Spending is kept below the 4%-rule draw (intent 065:
+// otherwise extra pension draws empty the pot within a few years whatever
+// the retirement age); delaying retirement both shrinks the years remaining
 // before the (retirement-age-independent) plan horizon and lets the pot run
 // a few more years before the same relative depletion catches up with it.
 // Covers: findSupportableDelta() bidirectional search, fix-a-failing-plan
@@ -498,7 +500,7 @@ const SCENARIO_SUPPORTABLE_ALREADY_SUCCEEDS = {
 const SCENARIO_SUPPORTABLE_FIXABLE = {
   inflationRate: 2,
   withdrawalRate: 4,
-  annualExpenses: 30000,
+  annualExpenses: 3000,
   healthcareCosts: 0,
   mortgagePayment: 0,
   mortgageYears: 0,
@@ -524,7 +526,7 @@ const SCENARIO_SUPPORTABLE_FIXABLE = {
 const SCENARIO_SUPPORTABLE_FIXABLE_COUPLE = {
   inflationRate: 2,
   withdrawalRate: 4,
-  annualExpenses: 30000,
+  annualExpenses: 3000,
   healthcareCosts: 0,
   mortgagePayment: 0,
   mortgageYears: 0,
@@ -902,10 +904,11 @@ check('findSupportableDelta() finds the earliest workable retirement when the pl
   const succeeds = succeedsAt(SCENARIO_SUPPORTABLE_ALREADY_SUCCEEDS);
   assert.strictEqual(succeeds, true, 'expected this scenario to already succeed at its current retirement age');
   const delta = findSupportableDelta(SCENARIO_SUPPORTABLE_ALREADY_SUCCEEDS, succeeds);
-  // Person1 is 50, so the earliest retirement age the slider allows is
-  // max(50, 50+1) = 51, i.e. a delta of 51 - 65 = -14 — the floor of the
-  // search range, since the pot is far larger than this plan ever needs.
-  assert.strictEqual(delta, -14);
+  // The pot is far larger than this plan needs, but it is all in a pension
+  // with no savings to bridge: the pension can't be taken before 57
+  // (intent 064), and spending unpaid before then counts as running out
+  // (intent 065). So the earliest workable age is 57: 57 - 65 = -8.
+  assert.strictEqual(delta, -8);
   assert.strictEqual(succeedsAt(bumpRetirementAge(SCENARIO_SUPPORTABLE_ALREADY_SUCCEEDS, delta)), true);
 });
 
@@ -1861,6 +1864,55 @@ check('householdAtRetirement counts no pension income before the minimum pension
   assert.strictEqual(B().householdAtRetirement(early, projectJoint(early)).pensionIncome, 0);
   const later = couple({ currentAge: 45, retirementAge: 58, pensionPot: 300000 }, null);
   assert.ok(B().householdAtRetirement(later, projectJoint(later)).pensionIncome > 0);
+});
+
+// intent 065: spending that nothing pays for is recorded and counts as running out.
+const solo065 = (o) => ({ inflationRate: 3, withdrawalRate: 4, annualExpenses: 35000, healthcareCosts: 0,
+  mortgagePayment: 0, mortgageYears: 0, person1: person({ lifeExpectancy: 81, ...o }), person2: null });
+const unpaidWithinPlan = (args) => {
+  const end = CURRENT_YEAR + args.person1.lifeExpectancy - args.person1.currentAge;
+  return projectJoint(args).filter(r => r.year <= end && (r.unfundedSpending || 0) > 1000);
+};
+check('065: the example defaults never leave spending unpaid and still succeed', () => {
+  const args = solo065({});
+  assert.strictEqual(unpaidWithinPlan(args).length, 0);
+  assert.strictEqual(B().planSummary(args).succeeds, true);
+});
+check('065: once savings are empty the open pension pays more, and the amount after tax covers the gap', () => {
+  const args = solo065({ currentAge: 45, retirementAge: 60, pensionPot: 200000 });
+  const rows = projectJoint(args);
+  const extra = rows.filter(r => r.extraPensionWithdrawal > 0);
+  assert.ok(extra.length > 0, 'expected extra pension draws');
+  extra.filter(r => !r.unfundedSpending).forEach(r => {
+    const paid = r.statePension + r.dbPension + r.pensionWithdrawal - r.incomeTax + r.isaWithdrawal + r.otherSavingsWithdrawal;
+    assert.ok(Math.abs(paid - r.targetExpenses) <= 3, `year ${r.year}: paid ${paid} vs spending ${r.targetExpenses}`);
+  });
+  // Before 065 this plan read "on track" with ~£134k left unpaid in 2053-62.
+  // Now the pension pays it, nothing is unpaid within the plan, and the
+  // money genuinely lasts past the plan end (it runs out in 2066).
+  assert.strictEqual(unpaidWithinPlan(args).length, 0);
+  const s = B().planSummary(args);
+  assert.strictEqual(s.succeeds, true);
+  assert.ok(s.depleted > s.planEnd);
+});
+check('065: a locked pension with empty savings leaves spending unpaid, and that counts as running out', () => {
+  const args = solo065({ currentAge: 45, retirementAge: 52, pensionPot: 300000, ssIsaBalance: 0, ssIsaContribution: 0 });
+  const rows = projectJoint(args);
+  const at52 = rows.find(r => r.person1Age === 52);
+  assert.strictEqual(at52.pensionWithdrawal, 0);
+  assert.strictEqual(at52.extraPensionWithdrawal, undefined);
+  assert.ok(at52.unfundedSpending > 30000, `unpaid ${at52.unfundedSpending}`);
+  assert.ok(at52.totalPension > 1000, 'money is left, just locked');
+  const s = B().planSummary(args);
+  assert.strictEqual(s.depleted, at52.year);
+  assert.strictEqual(s.succeeds, false);
+});
+check('065: rows only gain the new fields when they are used', () => {
+  const rows = projectJoint(solo065({}));
+  const end = CURRENT_YEAR + 81 - 35;
+  rows.filter(r => r.year <= end).forEach(r => {
+    assert.ok(!('unfundedSpending' in r), `year ${r.year}`);
+  });
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
