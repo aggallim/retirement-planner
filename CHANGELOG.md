@@ -9,6 +9,29 @@ This file is the complete change history — both what shipped and, for a
 non-trivial calculation change, why — in one place.
 
 
+## 2026-12-08 — Count spending that nothing pays for (065)
+
+- Implements `intent/065-unfunded-spending.md`, a calculation bug fix found
+  while testing 064.
+- **Why:** spending left after the last savings tier was silently dropped,
+  and "money runs out" only checked balances. A pension that was growing,
+  or not yet open, kept plans "on track" while spending went unpaid
+  (e.g. age 45, retire 60, £200k pot: ~£134k unpaid over 10 years).
+- **Engine.** The pension is now the last tier: once savings are empty,
+  more is drawn from any open pension, split by balance, grossed up for
+  Income Tax. Anything left is recorded as `unfundedSpending`; extra draws
+  as `extraPensionWithdrawal` (both only when used). `rowRunsOut()` adds
+  "over £1,000 unpaid" to the £1,000 balance test, and is shared by the
+  headline, `planSucceeds`, `planSummary`, the supportable-age search and
+  Monte Carlo.
+- **Effects.** The example above now succeeds for real (its pension pays,
+  money lasts to 2066). Plans relying on a pension they can't take yet now
+  run out in the first unpaid year. Baseline fixture: only ages 94–100
+  (at or after the plan end) change. Supportable-age tests re-tuned: a
+  pension-only plan can't retire before 57.
+- **App.** The run-out warning says when money is locked in a pension or
+  LISA; the bridge table has an Unpaid column. v29.
+
 ## 2026-12-08 — Minimum pension age (064)
 
 - Implements `intent/064-minimum-pension-age.md`, a calculation bug fix.
